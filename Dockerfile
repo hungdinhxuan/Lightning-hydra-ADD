@@ -67,7 +67,7 @@ ENV UV_PYTHON="python$PYTHON_VERSION" \
     PYTHONUNBUFFERED=1 \
     PYTHONOPTIMIZE=1 \
     UV_COMPILE_BYTECODE=1 \
-    PYTHONPATH="/project/fairseq_lib:/project:${PYTHONPATH}"
+    PYTHONPATH="/project/fairseq_lib:/project:/project/src:${PYTHONPATH}"
 
 WORKDIR /project
 
