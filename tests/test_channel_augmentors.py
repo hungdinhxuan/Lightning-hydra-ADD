@@ -214,6 +214,27 @@ def test_short_noise_is_tiled_to_cover_the_clip(noise_dir, out_dir):
     assert len(aug.excerpt(short, 1000)) == 1000
 
 
+def test_tiling_survives_a_length_that_rounds_up(noise_dir, out_dir):
+    """pydub's __len__ rounds to the nearest millisecond.
+
+    A segment of 999.5 ms reports 1000, so tiling by ceil(target / reported)
+    lands short of the target and the offset draw gets an empty range.
+    """
+    aug = make_noise_aug(noise_dir, out_dir, random_offset=True)
+    rounds_up = segment(np.linspace(-0.5, 0.5, int(SR * 0.9995), dtype=np.float32))
+    assert len(rounds_up) == 1000  # reported, not actual
+    assert len(aug.excerpt(rounds_up, 4000)) == 4000
+
+
+def test_the_default_path_does_not_tile(noise_dir, out_dir):
+    """Tiling a short file raises the achieved SNR, so it has to stay opt-in:
+    `background_noise_5_15` must still reproduce the checkpoints trained with
+    it, and 15% of the MUSAN farm is shorter than one clip."""
+    aug = make_noise_aug(noise_dir, out_dir)
+    short = segment(np.linspace(-0.5, 0.5, int(SR * 0.2), dtype=np.float32))
+    assert len(aug.excerpt(short, 1000)) == 200
+
+
 def test_noise_mix_stays_at_the_clip_length(noise_dir, out_dir, tmp_path):
     clip = tmp_path / "clip.wav"
     sf.write(clip, burst_signal(total_ms=1000), SR)

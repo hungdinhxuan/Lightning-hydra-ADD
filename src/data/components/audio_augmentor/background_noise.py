@@ -41,20 +41,27 @@ class BackgroundNoiseAugmentor(BaseAugmentor):
     def excerpt(self, noise_file: AudioSegment, target_ms: int) -> AudioSegment:
         """Cut `target_ms` of noise out of `noise_file`.
 
-        Without `random_offset` this is the opening slice, which is what the
-        augmentor has always taken. MUSAN files run for minutes, so that reuses
-        the same few seconds of every file for the whole of training and leaves
-        the effective noise pool at one excerpt per file. A random start walks
-        the rest of the corpus at no extra cost.
+        Without `random_offset` this is the opening slice, untiled, which is
+        what the augmentor has always taken and what the checkpoints trained
+        under `background_noise_5_15` have to keep reproducing. MUSAN files run
+        for minutes, so that reuses the same few seconds of every file for the
+        whole of training and leaves the effective noise pool at one excerpt per
+        file. A random start walks the rest of the corpus at no extra cost.
 
-        Files shorter than the clip are tiled first; overlay() would otherwise
-        leave the tail of the speech unmixed and quietly raise the achieved SNR.
+        With an offset, files shorter than the clip are tiled first: 15% of the
+        MUSAN farm is under one clip length, and overlay() would otherwise leave
+        the tail of the speech unmixed and quietly raise the achieved SNR.
+        Doubling rather than one ceil() division, because pydub's __len__ rounds
+        to the nearest millisecond -- a 999.5 ms file reports 1000, and tiling
+        by ceil(target / reported) lands short of the target.
         """
-        if len(noise_file) < target_ms:
-            repeats = -(-target_ms // max(len(noise_file), 1))
-            noise_file = noise_file * repeats
         if not self.random_offset:
             return noise_file[:target_ms]
+        if len(noise_file) == 0:
+            # dBFS is -inf either way and transform() skips on that.
+            return noise_file
+        while len(noise_file) < target_ms:
+            noise_file = noise_file * 2
         start = random.randint(0, len(noise_file) - target_ms)
         return noise_file[start:start + target_ms]
 
