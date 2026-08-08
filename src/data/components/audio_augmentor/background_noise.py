@@ -18,12 +18,16 @@ class BackgroundNoiseAugmentor(BaseAugmentor):
         noise_path: str, path to the folder containing noise files
         min_SNR_dB: int, min SNR in dB
         max_SNR_dB: int, max SNR in dB
+        random_offset: bool, optional. Draw the excerpt from a random position
+        in the noise file instead of always taking its opening seconds.
+        Defaults to False, the behaviour every earlier run was trained with.
         """
         super().__init__(config)
         self.noise_path = config["noise_path"]
         self.noise_list = self.select_noise(self.noise_path)
         self.min_SNR_dB = config["min_SNR_dB"]
         self.max_SNR_dB = config["max_SNR_dB"]
+        self.random_offset = bool(config.get("random_offset", False))
 
     def select_noise(self, noise_path: str) -> list:
         noise_list = recursive_list_files(noise_path)
@@ -33,6 +37,26 @@ class BackgroundNoiseAugmentor(BaseAugmentor):
                 "random.choice would otherwise fail with a bare IndexError"
             )
         return noise_list
+
+    def excerpt(self, noise_file: AudioSegment, target_ms: int) -> AudioSegment:
+        """Cut `target_ms` of noise out of `noise_file`.
+
+        Without `random_offset` this is the opening slice, which is what the
+        augmentor has always taken. MUSAN files run for minutes, so that reuses
+        the same few seconds of every file for the whole of training and leaves
+        the effective noise pool at one excerpt per file. A random start walks
+        the rest of the corpus at no extra cost.
+
+        Files shorter than the clip are tiled first; overlay() would otherwise
+        leave the tail of the speech unmixed and quietly raise the achieved SNR.
+        """
+        if len(noise_file) < target_ms:
+            repeats = -(-target_ms // max(len(noise_file), 1))
+            noise_file = noise_file * repeats
+        if not self.random_offset:
+            return noise_file[:target_ms]
+        start = random.randint(0, len(noise_file) - target_ms)
+        return noise_file[start:start + target_ms]
 
     def load(self, input_path: str):
         """
@@ -55,7 +79,7 @@ class BackgroundNoiseAugmentor(BaseAugmentor):
         # be measured on the slice that actually gets mixed in. Measuring the
         # whole file biased the achieved SNR by +2-3 dB, since MUSAN noise and
         # music files run far longer than one training clip.
-        noise_file = noise_file[: len(self.audio_data)]
+        noise_file = self.excerpt(noise_file, len(self.audio_data))
 
         # Levels in dBFS (negative). SNR in dB is their difference, so the gain
         # that puts the noise at the requested SNR below the speech is

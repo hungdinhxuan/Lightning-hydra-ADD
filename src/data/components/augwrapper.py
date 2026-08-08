@@ -14,7 +14,8 @@ SUPPORTED_AUGMENTATION = [
     'RawBoostdf', 'RawBoost12', 'RawBoostFull', 'copy_paste_80', 'copy_paste_r', 'time_masking', 'masking', 'time_swap', 'time_stretch_v1', 'pitch_v1', 'background_noise_v1', 'highpass_filter_v1',
     'freq_swap', 'swapping', 'frequency_masking', 'linear_filter', 'mp32flac', 'ogg2flac', 'nonspeechtrim',
     'bandpass_0_4000', 'griffinlim_downsample', 'lowpass_hifigan_asvspoof5', 'lowpass_hifigan', 'librosa_downsample', 'none',
-    'autotune_v1', 'amplitude_modulation_v1', 'echo_v1', 'gaussian_v1', 'autotune_deepen', 'background_music_deepen', 'background_noise_deepen', 'background_music_deepen', 'freq_operation_deepen', 'lowpass_filter_v1', 'resample_v1', 'background_noise_audiomentations']
+    'autotune_v1', 'amplitude_modulation_v1', 'echo_v1', 'gaussian_v1', 'autotune_deepen', 'background_music_deepen', 'background_noise_deepen', 'background_music_deepen', 'freq_operation_deepen', 'lowpass_filter_v1', 'resample_v1', 'background_noise_audiomentations',
+    'background_noise_0_25', 'reverb_drywet']
 
 
 def audio_transform(filepath: str, aug_type: BaseAugmentor, config: dict, online: bool = False, lrs=False):
@@ -129,6 +130,42 @@ def background_noise_5_15(x, args, sr=16000, audio_path=None):
                 filepath=audio_path, aug_type=BackgroundNoiseAugmentor, config=config, online=False)
             waveform, _ = librosa.load(aug_audio_path, sr=sr, mono=True)
             return waveform
+
+def background_noise_0_25(x, args, sr=16000, audio_path=None):
+    """Background noise over the SNR range real recordings actually span.
+
+    `background_noise_5_15` draws 5-15 dB, which is the moderately-to-heavily
+    noisy end only: the model never sees the mild noise that most in-the-wild
+    audio carries, and never sees the severe end either. It also always mixes in
+    the opening seconds of the noise file. This variant widens the range and
+    walks the whole noise corpus.
+    """
+    aug_dir = args.aug_dir
+    utt_id = os.path.basename(audio_path).split('.')[0]
+    args.input_path = os.path.dirname(audio_path)
+    aug_audio_path = os.path.join(aug_dir, 'background_noise_0_25', utt_id + '.wav')
+    args.output_path = os.path.join(aug_dir, 'background_noise_0_25')
+    args.out_format = 'wav'
+    config = {
+        "aug_type": "background_noise",
+        "output_path": args.output_path,
+        "out_format": args.out_format,
+        "noise_path": args.noise_path,
+        "min_SNR_dB": 0,
+        "max_SNR_dB": 25,
+        "random_offset": True,
+    }
+    if (args.online_aug):
+        return audio_transform(
+            filepath=audio_path, aug_type=BackgroundNoiseAugmentor, config=config, online=True)
+    if os.path.exists(aug_audio_path):
+        waveform, _ = librosa.load(aug_audio_path, sr=sr, mono=True)
+        return waveform
+    audio_transform(
+        filepath=audio_path, aug_type=BackgroundNoiseAugmentor, config=config, online=False)
+    waveform, _ = librosa.load(aug_audio_path, sr=sr, mono=True)
+    return waveform
+
 
 def autotune_v1(x, args, sr=16000, audio_path=None):
     '''
@@ -626,6 +663,41 @@ def reverb_1(x, args, sr=16000, audio_path=None):
                 filepath=audio_path, aug_type=ReverbAugmentor, config=config, online=False)
             waveform, _ = librosa.load(aug_audio_path, sr=sr, mono=True)
             return waveform
+
+
+def reverb_drywet(x, args, sr=16000, audio_path=None):
+    """Reverb across a range of talker distances, not just far-field.
+
+    `reverb_1` convolves fully wet, so every sample inherits the RIR corpus's
+    own direct-to-reverberant ratio -- median -0.5 dB on hifi_harp, a
+    microphone metres away. Blending 20-100% wet spans that far-field end
+    through to near-field capture, which is what a phone in the hand produces
+    and what most in-the-wild audio actually is.
+    """
+    aug_dir = args.aug_dir
+    utt_id = os.path.basename(audio_path).split('.')[0]
+    aug_audio_path = os.path.join(aug_dir, 'reverb_drywet', utt_id + '.wav')
+    args.output_path = os.path.join(aug_dir, 'reverb_drywet')
+    args.out_format = 'wav'
+    args.input_path = os.path.dirname(audio_path)
+    config = {
+        "aug_type": "reverb",
+        "output_path": args.output_path,
+        "out_format": args.out_format,
+        "rir_path": args.rir_path,
+        "min_wet": 0.2,
+        "max_wet": 1.0,
+    }
+    if (args.online_aug):
+        return audio_transform(
+            filepath=audio_path, aug_type=ReverbAugmentor, config=config, online=True)
+    if os.path.exists(aug_audio_path):
+        waveform, _ = librosa.load(aug_audio_path, sr=sr, mono=True)
+        return waveform
+    audio_transform(
+        filepath=audio_path, aug_type=ReverbAugmentor, config=config, online=False)
+    waveform, _ = librosa.load(aug_audio_path, sr=sr, mono=True)
+    return waveform
 
 
 def speed_01(x, args, sr=16000, audio_path=None):
