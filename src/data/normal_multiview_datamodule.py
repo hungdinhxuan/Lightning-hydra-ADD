@@ -22,6 +22,7 @@ from src.data.components.collate_fn import (
     variable_multi_view_collate_fn,
     ChunkingCollator,
 )
+from src.data.components.aug_sampling import resolve_aug_weights
 # augwrapper
 from src.data.components.augwrapper import SUPPORTED_AUGMENTATION
 
@@ -50,7 +51,13 @@ class Dataset_for(Dataset_base):
         # Skip augmentation in __getitem__ if GPU augmentation is enabled
         self.aug_method_count = len(self.augmentation_methods)
         self.use_augmentation = self.aug_method_count > 0 and not self.use_gpu_augmentation
-        
+
+        # None -> uniform draw, which is what this did before weights existed.
+        self.aug_cum_weights = resolve_aug_weights(args, self.augmentation_methods)
+        if self.aug_cum_weights is not None:
+            print(f"[DATASET_FOR] weighted augmentation: {self.augmentation_methods} "
+                  f"cum_weights={self.aug_cum_weights}")
+
         if self.use_gpu_augmentation:
             print("[DATASET_FOR] GPU augmentation enabled - skipping augmentation in __getitem__")
 
@@ -69,10 +76,17 @@ class Dataset_for(Dataset_base):
         # Skip if GPU augmentation is enabled (will be applied in collate_fn)
         X = load_audio(filepath, self.sample_rate)
         if self.use_augmentation:
-            # More efficient than random.choice(range(len(...)))
-            augmethod_index = random.randrange(self.aug_method_count)
+            if self.aug_cum_weights is None:
+                # More efficient than random.choice(range(len(...)))
+                augmethod_index = random.randrange(self.aug_method_count)
+            else:
+                augmethod_index = random.choices(
+                    range(self.aug_method_count),
+                    cum_weights=self.aug_cum_weights,
+                    k=1,
+                )[0]
             # print("Augmenting with", self.augmentation_methods[augmethod_index])
-            
+
             X = globals()[self.augmentation_methods[augmethod_index]](X, self.args, self.sample_rate,
                                                                       audio_path=filepath)
         if self.use_pre_process:
