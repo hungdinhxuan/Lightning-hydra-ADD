@@ -10,6 +10,7 @@ import numpy as np
 import torch
 from src.models.components.xlsr_conformertcm import Model as XLSRConformerTCM
 from src.models.base.base_module import BaseLitModule
+from src.models.base.adapter_module import AdapterLitModule
 
 
 class XLSRConformerTCMLitModule(LightningModule):
@@ -125,6 +126,7 @@ class XLSRConformerTCMLitModule(LightningModule):
         self.val_loss_detail = {}
         self.running_loss = 0.0
         self._maybe_load_base_model(base_model_path, is_base_model_path_ln)
+        self._maybe_apply_lora(args)
 
         self.weighted_views = weighted_views
         self.adaptive_weights = adaptive_weights
@@ -144,6 +146,45 @@ class XLSRConformerTCMLitModule(LightningModule):
     push_model_and_artifacts_to_mlflow = (
         BaseLitModule.push_model_and_artifacts_to_mlflow
     )
+
+    # Borrowed for the same reason, but only the LoRA builder: the sibling's
+    # _create_adapter_config assembles a dispatch table over all six adapter
+    # types, so borrowing it would drag in _get_loha_config and four more this
+    # module has no use for. LoRA is the only adapter it supports.
+    _get_lora_config = AdapterLitModule._get_lora_config
+
+    def _maybe_apply_lora(self, args) -> None:
+        """Wrap `self.net` in LoRA adapters when `use_lora` is set.
+
+        Called after `_maybe_load_base_model` so the adapter wraps trained
+        weights rather than a freshly initialised net -- wrapping first would
+        let the base-model load replace the wrapper and drop the adapters.
+
+        Until this existed, `use_lora` only reached configure_lora_optimizers
+        with no adapter injected, so every parameter still had requires_grad
+        and the "LoRA" path silently trained the whole model.
+        """
+        if not self.use_lora:
+            return
+
+        if not args or "adapter" not in args:
+            raise ValueError(
+                "model.use_lora is set but model.args.adapter is missing; "
+                "LoRA needs at least r and target_modules"
+            )
+
+        from peft import get_peft_model
+
+        adapter_args = args["adapter"]
+        config = self._get_lora_config(
+            adapter_args,
+            {
+                "target_modules": list(adapter_args["target_modules"]),
+                "modules_to_save": list(adapter_args.get("modules_to_save", [])),
+            },
+        )
+        self.net = get_peft_model(self.net, config)
+        self.net.print_trainable_parameters()
 
     def _maybe_load_base_model(
         self, base_model_path: str, is_base_model_path_ln: bool
