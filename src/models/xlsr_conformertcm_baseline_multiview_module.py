@@ -539,45 +539,21 @@ class XLSRConformerTCMLitModule(LightningModule):
         Configure optimizers for LoRA training.
         Only includes trainable parameters (LoRA parameters) in the optimizer.
         """
-        # Get trainable parameters (LoRA parameters)
+        # get_peft_model freezes the base weights, so passing every parameter
+        # would build AdamW state for tensors that never receive a gradient.
         trainable_params = [p for p in self.parameters() if p.requires_grad]
-        
-        # Create parameter groups with and without weight decay
-        no_decay = ["bias", "LayerNorm.weight"]
-        optimizer_grouped_parameters = [
-            {
-                "params": [p for n, p in self.named_parameters() 
-                          if p.requires_grad and not any(nd in n for nd in no_decay)],
-                "weight_decay": self.weight_decay,
-            },
-            {
-                "params": [p for n, p in self.named_parameters() 
-                          if p.requires_grad and any(nd in n for nd in no_decay)],
-                "weight_decay": 0.0,
-            },
-        ]
-        
-        # Initialize optimizer with LoRA parameters
-        optimizer = torch.optim.AdamW(
-            optimizer_grouped_parameters,
-            lr=self.learning_rate,
-            **self.optimizer_kwargs
-        )
-        
-        # Configure learning rate scheduler if specified
-        if self.scheduler_kwargs:
-            scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-                optimizer,
-                **self.scheduler_kwargs
-            )
+        optimizer = self.hparams.optimizer(params=trainable_params)
+        if self.hparams.scheduler is not None:
+            scheduler = self.hparams.scheduler(optimizer=optimizer)
             return {
                 "optimizer": optimizer,
                 "lr_scheduler": {
                     "scheduler": scheduler,
-                    "monitor": "val_loss",  # Change this based on your validation metric
+                    "monitor": "val/loss",
+                    "interval": "epoch",
+                    "frequency": 1,
                 },
             }
-        
         return {"optimizer": optimizer}
     def optimizer_zero_grad(self, epoch, batch_idx, optimizer):
         optimizer.zero_grad(set_to_none=True)

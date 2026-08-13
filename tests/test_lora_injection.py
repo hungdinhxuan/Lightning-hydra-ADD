@@ -86,3 +86,26 @@ def test_missing_adapter_config_raises():
     module = make_module(use_lora=True)
     with pytest.raises(ValueError, match="adapter"):
         module._maybe_apply_lora({})
+
+
+def test_lora_optimizer_covers_only_adapter_params():
+    """`configure_lora_optimizers` referenced four attributes this module never
+    sets -- weight_decay, learning_rate, optimizer_kwargs, scheduler_kwargs --
+    so the first LoRA run died in `trainer.fit` with AttributeError after the
+    adapters had already been injected."""
+    import torch
+
+    module = make_module(use_lora=True)
+    module._maybe_apply_lora(ADAPTER_ARGS)
+
+    module.hparams["optimizer"] = lambda params: torch.optim.AdamW(params, lr=1e-4)
+    module.hparams["scheduler"] = None
+
+    conf = module.configure_lora_optimizers()
+
+    in_optimizer = sum(
+        p.numel() for g in conf["optimizer"].param_groups for p in g["params"]
+    )
+    trainable, total = param_counts(module.net)
+    assert in_optimizer == trainable, f"{in_optimizer} != {trainable}"
+    assert in_optimizer < total
