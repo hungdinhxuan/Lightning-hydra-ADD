@@ -1,10 +1,19 @@
+import itertools
 import os
+import subprocess
 import numpy as np
 import librosa
+import scipy.signal
+
+# Per-process counter behind the private temp names the codec round-trip uses.
+# A dataloader worker is a separate process, so pid plus this is unique per
+# attempt without any locking.
+_CODEC_SEQ = itertools.count()
 
 from src.data.components.RawBoost import ISD_additive_noise, LnL_convolutive_noise, SSI_additive_noise, normWav
 from src.data.components.audio_augmentor import BackgroundNoiseAugmentor, PitchAugmentor, ReverbAugmentor, SpeedAugmentor, VolumeAugmentor, TelephoneEncodingAugmentor, GaussianAugmentor, CopyPasteAugmentor, BaseAugmentor, TimeMaskingAugmentor, FrequencyMaskingAugmentor, MaskingAugmentor, TimeSwapAugmentor, FrequencySwapAugmentor, SwappingAugmentor, LinearFilterAugmentor, BandpassAugmentor, TimeStretchAugmentor, HighPassFilterAugmentor, LowPassFilterAugmentor, AutoTuneAugmentor, EchoAugmentor, AmplitudeModulationAugmentor, GaussianAugmentorV1, BackgroundMusicAugmentorDeepen, BackgroundNoiseAugmentorDeepen, BackgroundMusicAugmentorDeepen, FrequencyOperationAugmentorDeepen, ResampleAugmentor, BackgroundNoiseAugmentorAudiomentations, EchoAugmentorDeepen
 from src.data.components.audio_augmentor.utils import pydub_to_librosa, librosa_to_pydub
+from src.data.components import telephony_codec as telephony
 
 import soundfile as sf
 import random
@@ -15,7 +24,7 @@ SUPPORTED_AUGMENTATION = [
     'freq_swap', 'swapping', 'frequency_masking', 'linear_filter', 'mp32flac', 'ogg2flac', 'nonspeechtrim',
     'bandpass_0_4000', 'griffinlim_downsample', 'lowpass_hifigan_asvspoof5', 'lowpass_hifigan', 'librosa_downsample', 'none',
     'autotune_v1', 'amplitude_modulation_v1', 'echo_v1', 'gaussian_v1', 'autotune_deepen', 'background_music_deepen', 'background_noise_deepen', 'background_music_deepen', 'freq_operation_deepen', 'lowpass_filter_v1', 'resample_v1', 'background_noise_audiomentations',
-    'background_noise_0_25', 'reverb_drywet']
+    'background_noise_0_25', 'reverb_drywet', 'telephony_codec', 'adv_filter', 'adv_filter_telephony', 'asv5_codec', 'adv_filter_asv5_codec']
 
 
 def audio_transform(filepath: str, aug_type: BaseAugmentor, config: dict, online: bool = False, lrs=False):
@@ -769,6 +778,74 @@ def telephone_g722(x, args, sr=16000, audio_path=None):
             return waveform
 
 
+def telephony_codec(x, args, sr=16000, audio_path=None):
+    """Random telephony channel: NB/WB band limit, real codec round trip (G.711/G.722/G.726/G.723.1/GSM-FR/
+    AMR-NB/AMR-WB/Opus/Speex), then packet loss + jitter + PLC on half of the calls. Online only."""
+    rng = np.random.default_rng()
+    codec = str(rng.choice(list(telephony.CODECS)))
+    bitrate = int(rng.choice(telephony.CODECS[codec]["bitrates"]))
+    y, _ = telephony.telephony_augment(np.asarray(x, dtype=np.float32), sr, codec, bitrate,
+                                       telephony.draw_network(rng), rng)
+    return y
+
+
+_ADV_BANK = {}
+ADV_MAX_SPOOF_ACC = 50.0  # keep filters that pushed most held-out spoof past the threshold
+ADV_MIN_BONA_ACC = 95.0   # ... without breaking bona fide
+
+
+def load_adv_bank(path):
+    """Filters from scripts/adv_filter_bank.py that work: a list of (orders, taps) arrays. Cached per process."""
+    if path not in _ADV_BANK:
+        import torch
+        bank = torch.load(path, map_location="cpu", weights_only=False)
+        keep = [f["h"].numpy() for f in bank
+                if f["spoof_acc_adv"] <= ADV_MAX_SPOOF_ACC and f["bona_acc_adv"] >= ADV_MIN_BONA_ACC]
+        if not keep:
+            raise ValueError(f"no usable filter in {path}")
+        _ADV_BANK[path] = keep
+    return _ADV_BANK[path]
+
+
+def apply_adv_filter(x, h):
+    """y = sum_k h_k * x^(k+1), same length and RMS as x (the AdvFilter forward of adv_filter_bank.py)."""
+    x = np.asarray(x, dtype=np.float32)
+    y = sum(scipy.signal.fftconvolve(x ** (k + 1), h[k], mode="same") for k in range(h.shape[0]))
+    y = y * np.sqrt(np.mean(x ** 2) / (np.mean(y ** 2) + 1e-8))
+    return np.clip(y, -1.0, 1.0).astype(np.float32)
+
+
+def adv_filter(x, args, sr=16000, audio_path=None):
+    """One random white-box adversarial filter (Malafide/Malacopula style) from the bank at
+    args.adv_filter_bank or $ADV_FILTER_BANK. Drawn per sample regardless of label, like every
+    method here, so a filter cannot become a class cue."""
+    path = getattr(args, "adv_filter_bank", None) or os.environ.get("ADV_FILTER_BANK")
+    if not path:
+        raise ValueError("adv_filter needs args.adv_filter_bank or ADV_FILTER_BANK")
+    bank = load_adv_bank(path)
+    return apply_adv_filter(x, bank[np.random.randint(len(bank))])
+
+
+def adv_filter_telephony(x, args, sr=16000, audio_path=None):
+    """adv_filter, then telephony_codec: ASVspoof5's AT attacks are hardest under codecs."""
+    return telephony_codec(adv_filter(x, args, sr, audio_path), args, sr, audio_path)
+
+
+def asv5_codec(x, args, sr=16000, audio_path=None):
+    """Plain codec round trip (no band-pass, no network) over ASVspoof5's eval codecs and bitrate
+    ranges, neural codecs excluded (telephony_codec.ASV5_CODECS)."""
+    rng = np.random.default_rng()
+    codec = str(rng.choice(list(telephony.ASV5_CODECS)))
+    bitrate = int(rng.choice(telephony.ASV5_CODECS[codec]["bitrates"]))
+    return telephony.codec_roundtrip(np.asarray(x, dtype=np.float32), sr, codec, bitrate,
+                                     table=telephony.ASV5_CODECS).astype(np.float32)
+
+
+def adv_filter_asv5_codec(x, args, sr=16000, audio_path=None):
+    """adv_filter, then asv5_codec: ASVspoof5's AT attacks are hardest under its codecs."""
+    return asv5_codec(adv_filter(x, args, sr, audio_path), args, sr, audio_path)
+
+
 def bandpass_0_4000(x, args, sr=16000, audio_path=None):
     """
     Augment the audio with bandpass filter of 0 to 4000 Hz
@@ -1320,6 +1397,50 @@ def frequency_masking(x, args, sr=16000, audio_path=None):
         return waveform
 
 
+def _codec_roundtrip(audio_path, aug_path, intermediate_suffix):
+    """Round-trip one file through a lossy codec into `aug_path`.
+
+    Written as a helper because the per-codec copies of this logic shared three
+    bugs, all of which fire together under a multi-worker dataloader:
+
+    1. The intermediate file was named after the utterance alone, so two workers
+       handling the same utterance wrote the same path -- and each deleted it when
+       done. The MDT datamodule draws extra views from *other* utterances
+       (num_additional_real/num_additional_spoof), so the same id genuinely does
+       land in two workers at once. Observed: 81 files converted, then
+       FileNotFoundError in worker 5.
+    2. `os.system` return codes were discarded and ffmpeg ran with
+       `-loglevel quiet`, so a failed conversion produced no error at all -- the
+       traceback surfaced later and elsewhere, in librosa opening a missing file.
+    3. The final file was written in place, so a reader could observe it
+       half-written.
+
+    Fixed by giving every attempt a private intermediate and final temp name
+    (pid + monotonic counter), checking both conversions, and moving the result
+    into place with os.replace, which is atomic on the same filesystem.
+    """
+    os.makedirs(os.path.dirname(aug_path), exist_ok=True)
+    unique = f".{os.getpid()}.{next(_CODEC_SEQ)}"
+    intermediate = aug_path + unique + intermediate_suffix
+    staged = aug_path + unique + ".flac"
+    try:
+        for source, target in ((audio_path, intermediate), (intermediate, staged)):
+            result = subprocess.run(
+                ["ffmpeg", "-loglevel", "error", "-y", "-i", str(source), str(target)],
+                capture_output=True,
+            )
+            if result.returncode != 0 or not os.path.exists(target):
+                raise RuntimeError(
+                    f"ffmpeg failed converting {source} -> {target}: "
+                    f"{result.stderr.decode('utf-8', 'replace')[:300]}"
+                )
+        os.replace(staged, aug_path)
+    finally:
+        for leftover in (intermediate, staged):
+            if os.path.exists(leftover):
+                os.remove(leftover)
+
+
 def mp32flac(x, args, sr=16000, audio_path=None):
     """
     Augment the audio with mp3 codec
@@ -1334,16 +1455,7 @@ def mp32flac(x, args, sr=16000, audio_path=None):
         waveform, _ = librosa.load(aug_path, sr=sr, mono=True)
         return waveform
     else:
-        # Alert ERROR and stop the process
-        # print("Error: mp3 to flac conversion is only available offline\n Please convert to mp3 your data before running the script")
-        # using ffmpeg to convert original audio to mp3
-        os.system(
-            f'ffmpeg -loglevel quiet -i {audio_path} {aug_path.replace(".flac", ".mp3")} -y')
-        # using ffmpeg to convert mp3 to flac
-        os.system(
-            f'ffmpeg -loglevel quiet -i {aug_path.replace(".flac", ".mp3")} {aug_path} -y')
-        # remove the mp3 file
-        os.system(f'rm {aug_path.replace(".flac", ".mp3")}')
+        _codec_roundtrip(audio_path, aug_path, ".mp3")
         waveform, _ = librosa.load(aug_path, sr=sr, mono=True)
         return waveform
 
@@ -1508,16 +1620,7 @@ def ogg2flac(x, args, sr=16000, audio_path=None):
         waveform, _ = librosa.load(aug_path, sr=sr, mono=True)
         return waveform
     else:
-        # Alert ERROR and stop the process
-        # print("Error: ogg to flac conversion is only available offline\n Please convert to ogg your data before running the script")
-        # using ffmpeg to convert original audio to ogg
-        os.system(
-            f'ffmpeg -loglevel quiet -i {audio_path} {aug_path.replace(".flac", ".ogg")} -y')
-        # using ffmpeg to convert ogg to flac
-        os.system(
-            f'ffmpeg -loglevel quiet -i {aug_path.replace(".flac", ".ogg")} {aug_path} -y')
-        # remove the ogg file
-        os.system(f'rm {aug_path.replace(".flac", ".ogg")}')
+        _codec_roundtrip(audio_path, aug_path, ".ogg")
         waveform, _ = librosa.load(aug_path, sr=sr, mono=True)
         return waveform
 

@@ -61,11 +61,15 @@ class MDTLitModule(AdapterLitModule):
             Base model doesn't implement this method. This method should be implemented in the derived
             model class.
         """
+        # The branches were the wrong way round: a configured weight was thrown
+        # away for [1.0, 1.0], and the unconfigured case built
+        # torch.tensor(None), which raises. So no config here has ever reached
+        # the loss, and every MDT run has trained unweighted.
         cross_entropy_weight = kwargs.get("cross_entropy_weight", None)
         if cross_entropy_weight is None:
-            cross_entropy_weight = torch.tensor(cross_entropy_weight)
-        else:
             cross_entropy_weight = torch.tensor([1.0, 1.0])
+        else:
+            cross_entropy_weight = torch.tensor(cross_entropy_weight)
         self.criterion = torch.nn.CrossEntropyLoss(cross_entropy_weight)
         
     # def forward(self, x: torch.Tensor) -> torch.Tensor:

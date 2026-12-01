@@ -1,0 +1,69 @@
+# @package _global_
+
+# plan/Nov_11_2026.md, arm 2b: raise ASVspoof5's share without neural codecs, and teach the
+# classic-codec channel (AMR/Opus/Speex/G.7xx) on both classes.
+#
+# Baseline 21May on a stratified 20% of ASVspoof5 eval: no-codec EER 1.04 (ranking fine,
+# threshold off), classic codecs EER 14-24 with bona fide accuracy 65-81. The corpus holds only
+# 1,253 of ASVspoof5's 18,797 train bona fide utterances, so the novel pool adds the rest
+# (17,544) against as many A01-A08 spoof, both trimmed the same way
+# (scripts/prepare_asv5_novel.py). Replay is the whole 15_May corpus.
+#
+# Inherits the 15th composite arm (LoRA r8/a8 on every dense layer, LoRAModelCheckpoint,
+# grad clip 1.0). Differences, each for a stated reason:
+#   - novel carries bona fide, so val/composite averages all four partitions; the 15th's two
+#     terms leave novel_bona_fpr -- the error this arm exists to cut -- out of selection.
+#   - lr 1e-5: the 16th showed 1e-6 had not converged after 3,417 steps.
+#   - telephony_codec in the augmentation draw. Augmentation is drawn per sample, regardless
+#     of label or source, so codec cannot become a bona fide cue.
+#
+# Needs TELEPHONY_FFMPEG pointing at an ffmpeg with libopencore_amrnb + libvo_amrwbenc.
+#
+# python src/train.py experiment=cnsl/Nov2026/asv5_2b_replay_lora_telephony
+
+defaults:
+  - /experiment/cnsl/Aug2026/15th_xlsr_conformertcm_mdt_replay_lora_composite
+  - _self_
+
+tags: ["asv5_2b", "replay_lora", "telephony_codec"]
+
+seed: 1234
+
+# The novel protocol has no eval rows, and trainer.test(ckpt_path=best) cannot load a LoRA
+# checkpoint (a PEFT dir). Evaluation runs on the merged export instead.
+test: false
+
+trainer:
+  max_epochs: 4
+
+model:
+  base_model_path: ${oc.env:ASV5_BASE_MODEL,pretrained/May_21_2026_TCM_MDT.pt}
+  is_base_model_path_ln: false
+  optimizer:
+    lr: 0.00001
+  composite_terms: ["novel_spoof_fnr", "novel_bona_fpr", "replay_spoof_fnr", "replay_bona_fpr"]
+
+data:
+  data_dir: ${oc.env:ASV5_CL_DIR,/data/hungdx/asv5_cl}/root
+  novel_protocol_path: ${oc.env:ASV5_CL_DIR,/data/hungdx/asv5_cl}/protocols/novel_protocol.txt
+  replay_protocol_path: ${oc.env:ASV5_CL_DIR,/data/hungdx/asv5_cl}/protocols/replay_protocol.txt
+  batch_size: 32
+  num_workers: 12
+  # ~47% bona fide per batch: novel is ~50/50, replay split evenly.
+  batch_quota:
+    novel: 12
+    replay_spoof: 10
+    replay_bona: 10
+  # One validation check per 1,000 steps, 4 checks in all.
+  steps_per_epoch: 1000
+  val_replay_subsample: 5000
+  args:
+    augmentation_methods: ["RawBoostdf", "RawBoost12", "none", "telephony_codec"]
+
+callbacks:
+  early_stopping:
+    patience: 3
+
+logger:
+  wandb: null
+  aim: null

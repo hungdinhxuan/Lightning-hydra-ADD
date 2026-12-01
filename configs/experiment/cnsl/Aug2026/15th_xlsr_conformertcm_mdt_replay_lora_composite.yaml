@@ -1,0 +1,55 @@
+# @package _global_
+
+# May2026/18th_xlsr_conformertcm_mdt_replay_lora with the checkpoint monitor moved
+# off val/loss. Everything about the arm itself -- LoRA r/alpha, target modules,
+# batch quota, steps_per_epoch, cross entropy weighting -- is inherited unchanged,
+# so this is not a second variable against the 18th; it only changes which
+# validation quantity selects the checkpoint, and which checkpoint class writes it.
+#
+# Three defects in the 18th that this config corrects:
+#
+# 1. `default_loss_earlystop` ships the plain ModelCheckpoint. This arm trains
+#    3.6M adapter parameters over a frozen 317M base, so it needs the
+#    LoRAModelCheckpoint that `default_lora_loss_earlystop_logger` brings.
+#
+# 2. Both callbacks watched `val/loss`, which is pooled over every validation
+#    partition. A replay bona fide regression paid for by a novel spoof gain
+#    leaves that number flat, and holding exactly that trade is why this arm
+#    exists. `val/composite` averages replay_bona_fpr and novel_spoof_fnr, so
+#    neither side can hide the other.
+#
+# 3. `batch_quota` sums to 32 but no batch_size was set, and the data config
+#    defaults to 16, which the datamodule rejects. scripts/launch_experiment_arm.sh
+#    passes ++data.batch_size=32, so the mismatch only surfaced when the config
+#    was run the way its own header documents.
+#
+# to execute this experiment run:
+# python src/train.py experiment=cnsl/Aug2026/15th_xlsr_conformertcm_mdt_replay_lora_composite
+
+defaults:
+  - /experiment/cnsl/May2026/18th_xlsr_conformertcm_mdt_replay_lora
+  # Overrides the 18th's `default_loss_earlystop`. Its lora_checkpoint entry is
+  # LoRAModelCheckpoint; the plain model_checkpoint entry does not survive the swap.
+  - override /callbacks: default_lora_loss_earlystop_logger
+  - _self_
+
+tags: ["replay_normal_largecorpus_multiview_cnsl", "xlsr_conformertcm_mdt_lora", "robustness", "composite_monitor"]
+
+data:
+  # Must equal the inherited batch_quota sum (4 + 12 + 16); the datamodule raises
+  # "batch_quota sums to 32 but batch_size is 16" otherwise.
+  batch_size: 32
+
+callbacks:
+  # Both callbacks must watch the same quantity, or early stopping ends the run on
+  # a criterion the checkpoint does not use.
+  lora_checkpoint:
+    monitor: "val/composite"
+    mode: "min"
+  early_stopping:
+    monitor: "val/composite"
+    mode: "min"
+    # Checks, not epochs. The inherited max_epochs is 1 and the launcher sets
+    # val_check_interval=0.5, so a stock run produces only 2 checks and never
+    # reaches this patience; it is here for the longer-schedule variants.
+    patience: 8
