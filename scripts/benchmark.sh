@@ -520,6 +520,20 @@ print_color "$MAGENTA" "┌─────────────────�
 print_color "$MAGENTA" "│                    CALCULATING POOLED EER                       │"
 print_color "$MAGENTA" "└─────────────────────────────────────────────────────────────────┘"
 
+# Emit a value as a JSON number, or null if it is not one.
+# score_file_to_eer.py prints `nan` for a benchmark that holds only one class
+# (eval_metrics_DF divides by a zero-sized target_scores). Bare nan is not valid
+# JSON, and `${var:-null}` does not catch it because the variable is non-empty,
+# so a single one-class benchmark made the whole summary unparseable for the
+# consumer that reads it back.
+json_number() {
+    if [[ "$1" =~ ^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$ ]]; then
+        echo "$1"
+    else
+        echo null
+    fi
+}
+
 # Function to create JSON summary from individual results
 create_json_summary() {
     print_color "$CYAN" "🔄 Creating comprehensive JSON summary..."
@@ -554,9 +568,19 @@ EOF
         max_score=$(echo "$max_score" | xargs)
         threshold=$(echo "$threshold" | xargs)
         accuracy=$(echo "$accuracy" | xargs)
-        
-        # Skip header, empty lines, and summary entries
+
+        # Skip header, empty lines, and summary entries.
+        # The emptiness test has to see the raw field: the file's leading
+        # metadata lines ("Config: ...", "Date: ...") carry no '|', so their
+        # $eer is empty, and normalizing before this point would turn that into
+        # the non-empty string "null" and let them through as datasets.
         if [[ "$dataset" != "Dataset" && "$dataset" != "POOLED_EER" && "$dataset" != "AVERAGE_EER" && ! -z "$dataset" && ! -z "$eer" ]]; then
+            eer=$(json_number "$eer")
+            min_score=$(json_number "$min_score")
+            max_score=$(json_number "$max_score")
+            threshold=$(json_number "$threshold")
+            accuracy=$(json_number "$accuracy")
+
             # Add comma for all entries except the first
             if [ "$first_entry" = false ]; then
                 echo "    ," >> "$json_summary_file"
@@ -606,7 +630,15 @@ update_json_with_pooled_results() {
     local pooled_max_score="$4"
     local pooled_threshold="$5"
     local pooled_accuracy="$6"
-    
+
+    # Same nan guard as the individual results: a pool that is entirely one
+    # class would otherwise write bare nan straight into the summary.
+    pooled_eer=$(json_number "$pooled_eer")
+    pooled_min_score=$(json_number "$pooled_min_score")
+    pooled_max_score=$(json_number "$pooled_max_score")
+    pooled_threshold=$(json_number "$pooled_threshold")
+    pooled_accuracy=$(json_number "$pooled_accuracy")
+
     # Create temporary file with updated pooled results
     local temp_file=$(mktemp)
     

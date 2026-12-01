@@ -1,0 +1,34 @@
+# @package _global_
+
+# plan/Nov_11_2026.md, arm 2c. 2b (all ASVspoof5 train bona fide vs A01-A08 spoof) failed its
+# gates by shifting every score toward bona fide: ASVspoof5 no-codec EER 1.04 -> 0.55 but
+# acc@0.5 87.1 -> 75.1 (spoof-acc 68.8, EER threshold at P(bona)=0.999), and the balanced
+# 4-lang pooled EER 0.26 -> 0.59 with MLAAD spoof accuracy down up to 4.7 points.
+# Within the ASVspoof5 domain the model saw mostly bona fide and only easy attacks, and the
+# inherited cross_entropy_weight [0.4, 0.6] weights bona fide (label 1) 1.5x on top.
+#
+# Changes from 2b, each against one of those causes:
+#   - novel spoof doubles with A09-A16 drawn from 80% of ASVspoof5 dev speakers
+#     (bona:spoof 1:2); val uses the other 20% of dev speakers
+#     (prepare_asv5_novel.py --dev-train-frac 0.8 --protocol-name novel_protocol_2c.txt).
+#   - cross_entropy_weight [0.5, 0.5].
+#   - replay quota 12 spoof / 8 bona: ~37% bona fide per batch (2b: 47%, with the 1.5x weight
+#     ~57% of the loss).
+#
+# python src/train.py experiment=cnsl/Nov2026/asv5_2c_replay_lora_hardspoof
+
+defaults:
+  - /experiment/cnsl/Nov2026/asv5_2b_replay_lora_telephony
+  - _self_
+
+tags: ["asv5_2c", "replay_lora", "telephony_codec", "hard_spoof"]
+
+model:
+  cross_entropy_weight: [0.5, 0.5]
+
+data:
+  novel_protocol_path: ${oc.env:ASV5_CL_DIR,/data/hungdx/asv5_cl}/protocols/novel_protocol_2c.txt
+  batch_quota:
+    novel: 12
+    replay_spoof: 12
+    replay_bona: 8

@@ -7,7 +7,7 @@ import subprocess
 import logging
 logger = logging.getLogger(__name__)
 
-def recursive_list_files(path: str, file_type: list = ["wav", "mp3", "flac"]) -> list:
+def recursive_list_files(path: str, file_type: list = ["wav", "mp3", "flac", "wv"]) -> list:
     """Recursively lists all files in a directory and its subdirectories"""
     files = []
     if not os.path.exists(path):
@@ -26,8 +26,17 @@ def recursive_list_files(path: str, file_type: list = ["wav", "mp3", "flac"]) ->
     return files
 
 def pydub_to_librosa(audio_segment: AudioSegment) -> np.ndarray:
-    """Convert pydub audio segment to librosa audio data"""
-    return np.array(audio_segment.get_array_of_samples(), dtype=np.int16)
+    """Convert pydub audio segment to librosa audio data (float32 in [-1, 1]).
+
+    This is the inverse of `librosa_to_pydub`, which scales by 1<<15, so the
+    division has to be here. Returning the raw int16 samples put every
+    pydub-backed augmentation (background noise, reverb, pitch, ...) on a scale
+    32768x larger than `none` and the RawBoost methods, which stay in float. The
+    offline branch of `audio_transform` reloads with librosa and already returns
+    this scale, so the two branches only agree with the division in place.
+    """
+    samples = np.array(audio_segment.get_array_of_samples(), dtype=np.float32)
+    return samples / (1 << 15)
 
 def librosa_to_pydub(audio_data: np.ndarray, sr: int =16000) -> AudioSegment:
     """Convert librosa audio data to pydub audio segment"""

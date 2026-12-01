@@ -73,6 +73,36 @@ class AdapterLitModule(BaseLitModule):
         if self.adapter_paths:
             self._configure_and_load_adapters()
 
+    def on_train_end(self) -> None:
+        """Write a plain checkpoint beside the run's own, adapters merged in.
+
+        A LoRA run's checkpoint holds a peft-wrapped net, so its keys carry
+        `base_model.model.` prefixes that `load_ln_model_weights` skips. Loading
+        one raises on every parameter of the model, which is how a LoRA arm
+        reaches the benchmark and scores nothing at all.
+
+        Saved last, so the training component -- which takes the newest *.ckpt
+        by mtime -- exports this one rather than the wrapped checkpoint.
+        """
+        if not self.use_adapter or not isinstance(self.net, PeftModel):
+            return
+
+        callback = getattr(self.trainer, "checkpoint_callback", None)
+        dirpath = getattr(callback, "dirpath", None)
+        if not dirpath:
+            warnings.warn("No checkpoint dirpath; skipping the merged export")
+            return
+
+        import copy
+
+        merged = copy.deepcopy(self.net).merge_and_unload()
+        path = os.path.join(dirpath, "merged_last.ckpt")
+        torch.save(
+            {"state_dict": {f"net.{k}": v for k, v in merged.state_dict().items()}},
+            path,
+        )
+        print(f"Wrote merged checkpoint: {path}")
+
     def _load_base_model(self):
         """Load the base model from checkpoint."""
         is_base_model_path_ln = self.kwargs.get("is_base_model_path_ln", True)

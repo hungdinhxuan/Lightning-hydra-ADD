@@ -1,0 +1,35 @@
+# @package _global_
+
+# plan/Nov_11_2026.md, arm 2d: 2c plus white-box adversarial filters, starting from 2c's merged model.
+#
+# 2c reached ASVspoof5 acc@0.5 91.65 (no-codec 91.75); what is left is the AT attacks
+# (Malafide/Malacopula filters, A18/A20/A23/A27/A30-A32), none of which appear in train/dev.
+# Random filters of the same shape do not move the model; filters optimised against it do:
+# 1025-tap Malafide/Malacopula filters fitted on 2c flip held-out A01/A12 from ~100% to 0%
+# detected while leaving bona fide untouched (scripts/adv_filter_bank.py).
+#
+# Three methods join 2c's augmentation draw, each drawn per sample regardless of label:
+#   adv_filter             one usable filter from the bank (src/data/components/augwrapper.py)
+#   asv5_codec             plain round trip over ASVspoof5's eval codecs and bitrate ranges
+#                          (opus/amr/speex at 16k and 8k, mp3, m4a; no neural codec). 2c's
+#                          remaining bona fide errors sit under C01-C03/C08/C10 (bona-acc 78-84),
+#                          whose eval bitrates reach below what telephony_codec draws.
+#   adv_filter_asv5_codec  adv_filter then asv5_codec (AT is hardest under codecs)
+# so 2 of 7 samples go through a bank filter.
+#
+# ASV5_BASE_MODEL=<2c merged.pt> ADV_FILTER_BANK=<bank.pt> \
+#   python src/train.py experiment=cnsl/Nov2026/asv5_2d_replay_lora_advfilter
+
+defaults:
+  - /experiment/cnsl/Nov2026/asv5_2c_replay_lora_hardspoof
+  - _self_
+
+tags: ["asv5_2d", "replay_lora", "telephony_codec", "hard_spoof", "adv_filter", "asv5_codec"]
+
+model:
+  base_model_path: ${oc.env:ASV5_BASE_MODEL,/data/hungdx/asv5_cl/candidates/2c/merged.pt}
+
+data:
+  args:
+    adv_filter_bank: ${oc.env:ADV_FILTER_BANK,/data/hungdx/asv5_cl/advbank/bank_2c.pt}
+    augmentation_methods: ["RawBoostdf", "RawBoost12", "none", "telephony_codec", "asv5_codec", "adv_filter", "adv_filter_asv5_codec"]
