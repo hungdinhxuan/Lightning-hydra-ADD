@@ -1,0 +1,41 @@
+# @package _global_
+# v8tw-rn2 (user 2026-12-15, plan/rtcfake_f1_99_plan.md): short full fine-tune of v8tw-rn to remove the
+# "clean delayed copy = spoof" shortcut (RTCFake echo bona FA ~18%). New pool echo_pool (/home/hungdx/v8_runs/v8tw_rn):
+# digital discrete echo (62.5 ms 60% / 20-250 ms, gain 0.3-0.7, 1-2 echoes) on RTCFake online train+dev + external
+# zh/en clips, both labels, half also through the RTC-SDD rtc branch.
+# Draw mix per label: spoof 50% v8 / 20% echo / 20% rtcopen / 5% rtc / 5% PA;
+#                     bona  40% v8 / 20% echo / 20% rtcopen / 5% rtc / 5% PA / 10% LibriTTS.
+# 3k optimizer steps, validation + ckpt every 1k, top-3 averaging (= steps 1k/2k/3k).
+defaults:
+  - /experiment/dec2026/v8tw_rn
+  - _self_
+
+tags: [dec2026, v8tw-rn2, w2vbert, mhasp, teffic-aug, rtc-aug, rtcfake-open, echo-digital, rehearsal, internal]
+
+init_weights: ${oc.env:V8TWRN2_INIT,/home/hungdx/v8_runs/v8tw_rn_10k_20261215/checkpoints/averaged_top3.ckpt}
+
+data:
+  extra_pools:
+    - {index: /home/hungdx/v8_runs/v8tw_rn/index/echo_pool.tsv, p_spoof: 0.20, p_bona: 0.20, augment: false}
+    - {index: /home/hungdx/v8_runs/v8tw_rn/index/rtcopen_pool.tsv, p_spoof: 0.20, p_bona: 0.20, augment: false}
+    - {index: /home/hungdx/v8_runs/v8tw_r/index/rtc_pool.tsv, p_spoof: 0.05, p_bona: 0.05, augment: false}
+    - {index: /home/hungdx/v8_runs/v8tw_r/index/pa_pool.tsv, p_spoof: 0.05, p_bona: 0.05, augment: true}
+    - {index: /home/hungdx/v8_runs/v8tw_r/index/libritts_pool.tsv, p_spoof: 0.0, p_bona: 0.10, augment: true}
+
+model:
+  scheduler:
+    num_warmup_steps: 150
+
+callbacks:
+  validation_schedule:
+    fast_every: 1000
+    full_every: 1000
+
+trainer:
+  max_steps: 3000
+  val_check_interval: 2000   # micro-batches = fast_every x accumulate 2
+
+logger:
+  wandb:
+    name: v8tw_rn2_3k
+    group: dec2026-v8tw-rn

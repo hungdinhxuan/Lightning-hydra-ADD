@@ -1,0 +1,49 @@
+# Full-length WebDataset shards from dsd-corpus-data-registry, duration-bucketed.
+# Batch size is dynamic: each batch holds at most `max_batch_seconds` of padded audio.
+_target_: src.data.bucket_datamodule.BucketDataModule
+
+shard_root: ${oc.env:DSD_REGISTRY_ROOT,/home/hungdx/code/dsd-corpus-data-registry}
+train_shards: ${.shard_root}/data/development/releases/v5.0.0/train_shards.txt
+val_shards: ${.shard_root}/data/development/releases/v5.0.0/dev_shards.txt
+test_shards: null
+
+sample_rate: 16000
+bucket_boundaries_sec: [2.0, 4.0, 6.0, 8.0, 12.0, 16.0]  # longer audio is randomly cropped to 16 s
+max_batch_seconds: 480.0   # per GPU, padded seconds
+queue_cap: 256             # per bucket per label before overflow is cropped into a lower bucket
+sample_shuffle: 2000
+train_epoch_batches: 1000  # virtual epoch (logging/val cadence); length is trainer.max_steps
+min_duration_sec: 0.1
+num_workers: 8
+pin_memory: true
+prefetch_factor: 4
+# One method drawn per sample. Nov2026 mix (all run on shards; codecs need TELEPHONY_FFMPEG
+# pointing at an ffmpeg with libvo_amrwbenc + libopencore_amrnb):
+#   ["RawBoostdf", "RawBoost12", "none", "telephony_codec", "asv5_codec", "adv_filter", "adv_filter_asv5_codec"]
+# File-based augmentors (background_noise_*, reverb_*) do not work on shards.
+augmentation_methods: null
+augmentation_args:
+  online_aug: true
+  aug_dir: /tmp            # unused when online_aug is true
+  adv_filter_bank: ${oc.env:ADV_FILTER_BANK,/data/hungdx/asv5_cl/advbank/bank_2c.pt}
+  # *_shard channel augmentation: MUSAN noise+music, RIRS_NOISES real+simulated RIRs
+  # (local copies of /datad/Datasets/{musan/musan,RIRS_NOISES}; keep them off NFS)
+  noise_path: ${oc.env:MUSAN_NOISE_PATH,/data/hungdx/aug_assets/musan}
+  rir_path: ${oc.env:RIR_SHARD_PATH,/data/hungdx/aug_assets/rirs}
+  # RawBoost
+  nBands: 5
+  minF: 20
+  maxF: 8000
+  minBW: 100
+  maxBW: 1000
+  minCoeff: 10
+  maxCoeff: 100
+  minG: 0
+  maxG: 0
+  minBiasLinNonLin: 5
+  maxBiasLinNonLin: 20
+  N_f: 5
+  P: 10
+  g_sd: 2
+  SNRmin: 10
+  SNRmax: 40

@@ -1,0 +1,34 @@
+# @package _global_
+# P0 of plan/Dec_2_2026.md: HF XLS-R + mask-aware Conformer-TCM, full-length
+# duration-bucketed batches, infinite DDP stream sized by global steps,
+# trained on registry v5.0.0 to compare against the fairseq/MDT baseline.
+#
+#   CUDA_VISIBLE_DEVICES=1,2,3 python src/train.py experiment=dec2026/p0_hf_xlsr_tcm_bucket
+
+defaults:
+  - override /data: bucket_registry
+  - override /model: xlsr_hf_conformertcm
+  - override /callbacks: default
+  - override /trainer: ddp
+
+tags: ["dec2026", "p0", "hf_xlsr", "bucketing"]
+seed: 1234
+test: false  # benchmarks are scored separately with the eval harness
+
+trainer:
+  devices: 3
+  sync_batchnorm: false        # model has no BatchNorm
+  max_steps: 20000             # ~12 passes over v5.0.0 at 3 x 480 s per step
+  max_epochs: -1
+  min_epochs: null
+  check_val_every_n_epoch: 1   # one virtual epoch = data.train_epoch_batches steps
+  limit_val_batches: 300
+  use_distributed_sampler: false
+  log_every_n_steps: 50
+
+callbacks:
+  model_checkpoint:
+    filename: "step_{step:06d}"
+    save_top_k: 5
+  early_stopping:
+    patience: 8

@@ -1,0 +1,8 @@
+# @package _global_
+defaults:
+  - /experiment/dec2026/v6_replay_pilot
+  - _self_
+
+data:
+  _target_: src.data.replay_pilot.ReplayPilotDataModule
+  replay_index: ${oc.env:V6_PILOT_INDEX}

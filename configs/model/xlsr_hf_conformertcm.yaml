@@ -1,0 +1,30 @@
+_target_: src.models.xlsr_hf_conformertcm_module.XLSRHFConformerTCMLitModule
+
+optimizer:
+  _target_: torch.optim.AdamW
+  _partial_: true
+  lr: 0.00005          # back-end LR; front-end gets lr * frontend_lr_scale
+  weight_decay: 0.0001
+  fused: true
+
+scheduler:
+  _target_: transformers.get_cosine_schedule_with_warmup
+  _partial_: true
+  num_warmup_steps: 1000
+  num_training_steps: ${trainer.max_steps}
+
+frontend_lr_scale: 0.2   # XLS-R at 1e-5, same as the fairseq full fine-tune recipe
+cross_entropy_weight: [0.5, 0.5]
+compile_net: false       # torch.compile(dynamic=True) for fit; checkpoints keep plain keys
+use_muon: false          # Muon on 2-D weight matrices (AdamW for the rest), reusing optimizer.lr / weight_decay
+
+args:
+  frontend:
+    pretrained: facebook/wav2vec2-xls-r-300m
+    attn_implementation: sdpa
+  conformer:
+    emb_size: 144
+    heads: 4
+    kernel_size: 31
+    n_encoders: 4
+    pooling: "first"

@@ -1,0 +1,33 @@
+# @package _global_
+# Optimizer ablation, AdamW arm (the production default). Same data, seed, schedule and
+# budget as v6_ablation_muon; only `model.use_muon` differs. Fixed budget, no early stopping,
+# full validation every 10k steps so both arms are compared at identical steps.
+#
+#   python src/train.py experiment=dec2026/v6_ablation_adamw
+#   python src/train.py experiment=dec2026/v6_ablation_muon
+#
+# Expect Muon to run ~17% slower per step (measured +66 ms/step on aisrc7): compare at equal
+# steps for optimization quality and at equal wall-clock for cost.
+
+defaults:
+  - /experiment/dec2026/v6_hf_xlsr_tcm_bucket
+
+tags: ["dec2026", "v6.0.0", "ablation", "optimizer", "adamw"]
+model_averaging: null
+logger:
+  wandb:
+    name: v6_ablation_adamw
+    job_type: ablation
+
+model:
+  use_muon: false
+  scheduler:
+    num_warmup_steps: 2000      # num_training_steps follows trainer.max_steps
+
+trainer:
+  max_steps: 40000
+
+callbacks:
+  validation_schedule:
+    full_every: 10000
+  early_stopping: null

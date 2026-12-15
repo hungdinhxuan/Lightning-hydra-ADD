@@ -1,0 +1,16 @@
+# @package _global_
+# v8vc (user 2026-12-12, option a): v8vs recipe + 3x classic-codec op weight (2 -> 6; codec on ~10% -> ~22% of clips,
+# half ASV5 codec table C01-C03/C05/C06/C08-C10 + Vorbis, half telephony chain). Target: ASV5 classic-codec EER
+# (v8vs 4.75 vs v7 0.45). Same index as v8vs (V8_INDEX_DIR=/home/hungdx/v8_runs/index_vs).
+defaults:
+  - /experiment/dec2026/v8_vs
+  - _self_
+
+tags: [dec2026, v8, v8vc, codec-spoof, vocsplice, drc, codec-aug, internal]
+
+data:
+  aug_weights: {drc: 1.5, noise: 2.0, codec: 6.0}
+
+logger:
+  wandb:
+    name: v8_vocsplice_drc_codec6_50k

@@ -1,0 +1,31 @@
+# w2v-BERT 2.0 (600M, MIT) + MHASP back-end, Teffic-Audio style (arXiv 2607.28351); see components/w2vbert_mhasp.py
+_target_: src.models.w2vbert_mhasp_module.W2VBertMHASPLitModule
+
+optimizer:
+  _target_: torch.optim.AdamW
+  _partial_: true
+  lr: 0.00005          # back-end LR; the encoder gets lr * frontend_lr_scale
+  weight_decay: 0.0001
+  fused: true
+
+scheduler:
+  _target_: transformers.get_cosine_schedule_with_warmup
+  _partial_: true
+  num_warmup_steps: 1000
+  num_training_steps: ${trainer.max_steps}
+
+frontend_lr_scale: 0.2   # encoder at 1e-5
+cross_entropy_weight: [0.5, 0.5]
+compile_net: false
+use_muon: false
+
+args:
+  frontend:
+    pretrained: facebook/w2v-bert-2.0
+    attn_implementation: sdpa
+    layer_mix: true
+    gradient_checkpointing: true
+  head:
+    pool_heads: 4
+    pool_hidden: 128
+    dropout: 0.1

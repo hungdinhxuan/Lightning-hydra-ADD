@@ -103,6 +103,7 @@ celerybeat.pid
 
 # Environments
 .venv
+.venv-dec2026/
 env/
 venv/
 ENV/

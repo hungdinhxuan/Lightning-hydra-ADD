@@ -1,0 +1,46 @@
+# @package _global_
+# v8 data + v7 model (user 2026-12-08: keep XLS-R 300M + Conformer-TCM as in v7, no backbone switch yet).
+# Model / optimiser / schedule = v7 (v6_hf_xlsr_tcm_bucket + 25-layer softmax mix). Data = v8 index stream
+# (src/data/v8_stream.py): family-balanced sampler, anti-shortcut preprocessing, 10% ultrashort crops,
+# 10% neural-codec pool, Teffic / VeriSpoof-Plus augmentation (src/data/v8_augment.py), clips cropped to 10 s.
+# Indexes: V8_INDEX_DIR (default /data/hungdx/v8/index), codec pool /data/hungdx/v8_data/codec_pool/index.tsv
+defaults:
+  - /experiment/dec2026/v6_hf_xlsr_tcm_bucket
+  - _self_
+
+tags: [dec2026, v8, hf_xlsr, layer-mix, family-balanced, internal]
+
+data:
+  _target_: src.data.v8_stream.V8DataModule
+  train_index: ${oc.env:V8_INDEX_DIR,/data/hungdx/v8/index}/v8_train.tsv
+  val_index: ${oc.env:V8_INDEX_DIR,/data/hungdx/v8/index}/v8_dev.tsv
+  fast_val_index: ${oc.env:V8_INDEX_DIR,/data/hungdx/v8/index}/v8_fastval.tsv
+  codec_index: /data/hungdx/v8_data/codec_pool/index.tsv
+  p_codec: 0.1
+  p_short: 0.1
+  p_band: 0.15
+  p_clip: 0.03
+  balance_floor: 2000
+  deshortcut: true
+  aug_policy: v8                    # v8 | menu (v6 augmentation_methods list) | none
+  p_aug: 0.5
+  aug_max_ops: 2
+  augmentation_args:
+    speech_bank: ${oc.env:MUSAN_SPEECH_BANK,/data/hungdx/aug_assets/musan_speech_bank.npy}   # babble (aug_assets/build_speech_bank.py)
+  bucket_boundaries_sec: [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]  # train random crop / eval head crop to 10 s
+  train_shards: null
+  val_shards: null
+  fast_val_shards: null
+  shard_interleave: 1
+  max_batch_seconds: 240.0          # per GPU, padded
+
+model:
+  args:
+    frontend:
+      layer_mix: true
+      train_mode: true              # encoder dropouts on (v6/v7 ran with them off: Lightning kept HF eval mode)
+
+logger:
+  wandb:
+    name: v8_xlsr_tcm
+    group: dec2026-v8

@@ -1,0 +1,27 @@
+# @package _global_
+# v8vs (user 2026-12-11): v8cs recipe (codec = spoof: no codec pool, encodec_24khz kept; 50k cosine, no averaging)
+# + vocoder-splice partial pool (V8_INDEX_DIR=/home/hungdx/v8_runs/index_vs, family vocsplice:<vocoder>)
+# + no 0.5-2 s crop on partial corpora (the crop can drop the fake span)
+# + DRC (compressor / limiter) op and 2x MUSAN noise weight, both labels (v8 rejected compressed, pause-free real speech).
+defaults:
+  - /experiment/dec2026/v8_xlsr_tcm
+  - _self_
+
+tags: [dec2026, v8, v8vs, codec-spoof, vocsplice, drc, internal]
+model_averaging: null
+
+data:
+  p_codec: 0
+  no_short_corpora: [partialspoof, partialedit, had, vocsplice]
+  aug_weights: {drc: 1.5, noise: 2.0}
+
+trainer:
+  max_steps: 50000
+
+model:
+  scheduler:
+    num_training_steps: 50000
+
+logger:
+  wandb:
+    name: v8_vocsplice_drc_50k

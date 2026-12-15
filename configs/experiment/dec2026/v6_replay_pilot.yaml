@@ -1,0 +1,31 @@
+# @package _global_
+defaults:
+  - /experiment/dec2026/v6_hf_xlsr_tcm_bucket
+  - override /logger: csv
+  - _self_
+
+model_averaging: null
+init_weights: ${oc.env:V6_PILOT_INIT}
+tags: [dec2026, v6.0.0, replay-pilot]
+
+data:
+  val_shards: ${data.fast_val_shards}
+
+model:
+  optimizer:
+    lr: 0.00001
+  scheduler:
+    num_warmup_steps: 250
+
+callbacks:
+  validation_schedule:
+    fast_every: 500
+    full_every: 500
+  recovery_checkpoint:
+    every_n_train_steps: 1000
+  telemetry:
+    mix_every: 100
+
+trainer:
+  max_steps: 4000
+  val_check_interval: 500

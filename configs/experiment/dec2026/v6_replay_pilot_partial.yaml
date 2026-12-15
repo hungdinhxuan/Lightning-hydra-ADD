@@ -1,0 +1,23 @@
+# @package _global_
+defaults:
+  - /experiment/dec2026/v6_replay_pilot_404020
+  - _self_
+
+tags: [dec2026, v6.0.0, replay-pilot, partialspoof]
+
+data:
+  partial_index: ${oc.env:V6_PARTIAL_INDEX}
+
+model:
+  compile_net: false
+  optimizer:
+    lr: 0.000003
+  scheduler:
+    num_warmup_steps: 100
+
+callbacks:
+  recovery_checkpoint:
+    every_n_train_steps: 500
+
+trainer:
+  max_steps: 1500

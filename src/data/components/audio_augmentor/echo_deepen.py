@@ -2,8 +2,11 @@ from .base import BaseAugmentor
 import numpy as np
 import logging
 import torch
-import torchaudio
-import torchaudio.functional as F
+try:  # torchaudio is optional (torch>=2.12 envs have none); only this augmentor needs it
+    import torchaudio
+    import torchaudio.functional as F
+except ImportError:
+    pass
 from .utils import librosa_to_pydub
 logger = logging.getLogger(__name__)
 

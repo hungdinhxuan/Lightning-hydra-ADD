@@ -1,0 +1,51 @@
+# @package _global_
+# v8 (2026-12-08): w2v-BERT 2.0 + MHASP on the v8 corpus (internal benchmark only; benchmark suite A held out,
+# R4/R5 leak rules). Index-driven stream (src/data/v8_stream.py), no re-sharding:
+#   - two-level balancing: spoof model family -> unit -> language -> clip, bona corpus -> language -> clip,
+#     weight n / max(n, 2000); label-balanced duration buckets
+#   - anti-shortcut preprocessing on both labels (DC, zero/silence trim + noise pad, random level, band limit,
+#     occasional clipping), 10% ultrashort crops, 10% neural-codec pool draws
+#   - augmentation (user 2026-12-08): Teffic-Audio + VeriSpoof-Plus coverage, src/data/v8_augment.py: p=0.5,
+#     1-2 ops from RawBoost 1/2/3, RIR, MUSAN noise/music/babble, pitch +-1 st, LP/HP/BP, time mask, packet loss,
+#     classic + telephony codecs, adversarial filter; neural codecs via the codec pool
+#   - clips cropped to 10 s (user 2026-12-08: full length up to 16 s not worth it; = the TRT 10 s eval cut)
+# Indexes: V8_INDEX_DIR (default /data/hungdx/v8/index), codec pool /data/hungdx/v8_data/codec_pool/index.tsv
+defaults:
+  - /experiment/dec2026/v6_hf_xlsr_tcm_bucket
+  - override /model: w2vbert_mhasp
+  - _self_
+
+tags: [dec2026, v8, w2vbert, mhasp, family-balanced, internal]
+
+data:
+  _target_: src.data.v8_stream.V8DataModule
+  train_index: ${oc.env:V8_INDEX_DIR,/data/hungdx/v8/index}/v8_train.tsv
+  val_index: ${oc.env:V8_INDEX_DIR,/data/hungdx/v8/index}/v8_dev.tsv
+  fast_val_index: ${oc.env:V8_INDEX_DIR,/data/hungdx/v8/index}/v8_fastval.tsv
+  codec_index: /data/hungdx/v8_data/codec_pool/index.tsv
+  p_codec: 0.1
+  p_short: 0.1
+  p_band: 0.15
+  p_clip: 0.03
+  balance_floor: 2000
+  deshortcut: true
+  aug_policy: v8                    # v8 | menu (v6 augmentation_methods list) | none
+  p_aug: 0.5
+  aug_max_ops: 2
+  augmentation_args:
+    speech_bank: ${oc.env:MUSAN_SPEECH_BANK,/data/hungdx/aug_assets/musan_speech_bank.npy}   # babble (aug_assets/build_speech_bank.py)
+  bucket_boundaries_sec: [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]  # train random crop / eval head crop to 10 s
+  train_shards: null
+  val_shards: null
+  fast_val_shards: null
+  shard_interleave: 1
+  max_batch_seconds: 240.0          # per GPU, padded; needs encoder gradient checkpointing on a 32 GB 5090
+
+model:
+  compile_net: false
+  loss_utterance_norm: 43
+
+logger:
+  wandb:
+    name: v8_w2vbert_mhasp
+    group: dec2026-v8
