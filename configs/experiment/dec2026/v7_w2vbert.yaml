@@ -1,0 +1,27 @@
+# @package _global_
+# v7w (user 2026-12-12): v7 recipe with the backbone swapped to w2v-BERT 2.0 + MHASP. Isolates the model effect:
+# data, sampler, quotas, augmentation, schedule (140k steps, cosine to 10%), checkpoint selection (v6.0.0 dev) and
+# top-5 averaging are v7's unchanged (user chose to keep v7's index as-is, incl. its known ITW / ASV21-LA-eval /
+# VCTK p227-p228 overlap with bench34, so v7 and v7w are compared on equal terms).
+defaults:
+  - /experiment/dec2026/v7_hf_xlsr_tcm_balanced
+  - override /model: w2vbert_mhasp
+  - _self_
+
+tags: [dec2026, v7w, w2vbert, mhasp, layer-mix, generator-balanced]
+
+data:
+  replay_index: ${oc.env:V7_INDEX,/data/hungdx/v7/index/v7_train.tsv}
+  partial_index: ${oc.env:V6_PARTIAL_INDEX,/data/hungdx/v6-replay-pilot-partial/partial_train.tsv}
+
+model:
+  compile_net: false   # as v8_w2vbert_mhasp (encoder uses HF gradient checkpointing)
+
+callbacks:
+  telemetry:
+    track_replay_coverage: true   # v7 run.sh passed this on the command line
+
+logger:
+  wandb:
+    name: v7_w2vbert_mhasp
+    group: dec2026-v7w

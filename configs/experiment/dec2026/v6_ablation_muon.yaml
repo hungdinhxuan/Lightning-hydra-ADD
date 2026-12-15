@@ -1,0 +1,15 @@
+# @package _global_
+# Optimizer ablation, Muon arm: Muon on 2-D weight matrices (except the classifier),
+# AdamW for the rest. Muon updates are RMS-matched to AdamW (0.2 * sqrt(max(m, n))), so
+# lr / weight decay / frontend_lr_scale carry over unchanged. See v6_ablation_adamw.
+
+defaults:
+  - /experiment/dec2026/v6_ablation_adamw
+
+tags: ["dec2026", "v6.0.0", "ablation", "optimizer", "muon"]
+
+model:
+  use_muon: true
+logger:
+  wandb:
+    name: v6_ablation_muon

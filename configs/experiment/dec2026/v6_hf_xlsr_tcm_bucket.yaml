@@ -1,0 +1,92 @@
+# @package _global_
+# Production run: HF XLS-R 300M + mask-aware Conformer-TCM on registry development v6.0.0
+# (checked against evaluation v6.0.0 -- no benchmark data is used for training or selection).
+# Full-length, duration-bucketed, label-balanced batches; step-based schedule.
+#
+#   DSD_REGISTRY_ROOT=/data/hungdx/registry_shards TELEPHONY_FFMPEG=... ADV_FILTER_BANK=... \
+#   CUDA_VISIBLE_DEVICES=0,1 .venv-dec2026/bin/python src/train.py experiment=dec2026/v6_hf_xlsr_tcm_bucket
+#
+# Measured on aisrc7 (2x RTX 5090, torch 2.15, compile, full aug): ~286 ms/step, ~1550 real audio-s/s.
+# v6 train = 3.61M utterances (~5,700 h) ~= 46k steps per pass.
+
+defaults:
+  - override /data: bucket_registry
+  - override /model: xlsr_hf_conformertcm
+  - override /callbacks: dec2026_steps
+  - override /trainer: ddp
+  - override /logger: [csv, wandb]   # csv = local copy of every metric; wandb = dashboards
+
+tags: ["dec2026", "v6.0.0", "hf_xlsr", "bucketing", "production"]
+seed: 1234
+test: false               # benchmarks are scored separately with the eval harness
+model_averaging:
+  top_k: 5                # average the 5 best full-validation checkpoints after training
+
+callbacks:
+  # 2026-12-03 (run 2026-12-03_11-25-09, resumed at step 60k): no early stopping, every full
+  # validation kept, selection by the cell-balanced macro EER. Plain val/macro_eer scores each cell
+  # against the whole opposite-label pool, which on v6.0.0 dev is dominated by MLAAD_v6 (31 % of the
+  # spoofs); its regression moved every bona cell (full dev 0.0069 -> 0.0074 while val_fast fell to
+  # 0.0049), and early stopping would have ended the run at 80k on that one corpus.
+  early_stopping: null
+  model_checkpoint:
+    monitor: "val/macro_eer_bal"
+    save_top_k: -1                  # keep every full-validation checkpoint (1.3 GB each, 7 total)
+
+logger:
+  wandb:
+    project: ${oc.env:WANDB_PROJECT,CNSL2026}
+    name: v6_hf_xlsr_tcm_bucket
+    group: dec2026-v6.0.0
+    tags: ${tags}
+    job_type: train
+    # resume into the same W&B run: logger.wandb.id=<run id> +logger.wandb.resume=must
+
+data:
+  train_shards: ${.shard_root}/data/development/releases/v6.0.0/train_shards.txt
+  val_shards: ${.shard_root}/data/development/releases/v6.0.0/dev_shards.txt
+  fast_val_shards: ${.shard_root}/data/development/releases/v6.0.0/dev_fast/dev_fast_shards.txt
+  bucket_boundaries_sec: [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0, 14.0, 16.0]
+  max_batch_seconds: 240.0          # per GPU, padded (32 GB RTX 5090)
+  num_workers: 12
+  prefetch_factor: 4
+  shard_interleave: 8               # v6 shards are per-host, single-corpus for some hosts
+  train_epoch_batches: 1000000000   # effectively infinite: each virtual-epoch boundary reopens all
+                                    # worker streams (shard reopen + bucket refill stall); training
+                                    # is sized by max_steps, validation by ValidationSchedule
+  augmentation_methods: [RawBoostdf, RawBoost12, none, telephony_codec, asv5_codec, adv_filter, adv_filter_asv5_codec,
+                         background_noise_0_25_shard, reverb_drywet_shard]   # MUSAN noise+music, RIR dry/wet
+
+model:
+  compile_net: true
+  use_muon: false
+  eer_min_cell: 50
+  # Utterance-level ERM: every utterance weighs the same whatever its duration / bucket / rank.
+  # batch_mean (the old behaviour) weighted utterances ~ by bucket duration: on v6 train that is
+  # 0.46x (voxceleb1) to 2.45x (mls) their sample share, overriding the per-corpus quotas.
+  loss_normalization: utterance
+  loss_utterance_norm: 43           # expected utterances per GPU batch on v6.0.0 train (240 s / 5.59 s mean bucket ceiling, 3.55M rows)
+  scheduler:
+    _target_: transformers.get_cosine_with_min_lr_schedule_with_warmup
+    num_warmup_steps: 2000
+    min_lr_rate: 0.1                # cosine to 10% of each group's peak LR, stepped per optimizer step
+
+trainer:
+  devices: 2
+  sync_batchnorm: false             # model has no BatchNorm
+  strategy:
+    _target_: lightning.pytorch.strategies.DDPStrategy
+    broadcast_buffers: false        # only buffer is a constant table; broadcasting deadlocks a rank with no val batch
+  max_steps: 140000                 # ~3 passes; early stopping usually ends earlier
+  max_epochs: -1
+  min_epochs: null
+  min_steps: null                   # budget floor lives in early_stopping.min_steps
+  val_check_interval: 5000
+  check_val_every_n_epoch: null
+  limit_val_batches: 1.0
+  num_sanity_val_steps: 2
+  use_distributed_sampler: false
+  log_every_n_steps: 50
+  gradient_clip_val: 50.0            # global L2 norm, spike guard: pre-clip median ~15-19 (pilots), clip 1.0 clipped 99% of steps
+                                    # and cancelled the utterance weighting; 50 clipped 0.7%. Telemetry -> train/grad_norm*, clip_frac
+  gradient_clip_algorithm: norm

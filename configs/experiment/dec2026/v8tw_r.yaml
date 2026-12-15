@@ -1,0 +1,47 @@
+# @package _global_
+# v8tw-r (user 2026-12-15, plan/v8tw_r_rtc_replay_plan.md): continual fine-tune of v8tw (averaged top-5) with
+# rehearsal of the v8 corpus plus three extra pools (src/data/v8_stream.py extra_pools):
+#   - rtc_pool:      RTC-SDD rtc_aware_v1_noisy_focus pre-rendered (noise/echo -> NS -> AGC -> Opus/SILK/AAC + loss),
+#                    RTCFake offline train + generic v8 clips, both labels; no further v8 augmentation on these
+#   - pa_pool:       ASVspoof 2019 PA train (replay = spoof)
+#   - libritts_pool: LibriTTS train-clean-100 bona (bench34 librisevoc gt utterances removed)
+# Draw mix per label: spoof 70% v8 / 20% RTC / 10% PA; bona 50% v8 / 20% RTC / 10% PA / 20% LibriTTS
+# (= 60% rehearsal overall). LR 5x below v8tw, 10k optimizer steps, top-3 averaging.
+defaults:
+  - /experiment/dec2026/v8_w2vbert_teffic
+  - _self_
+
+tags: [dec2026, v8tw-r, w2vbert, mhasp, teffic-aug, rtc-aug, asv19pa, libritts, rehearsal, internal]
+
+init_weights: ${oc.env:V8TWR_INIT,/home/hungdx/v8_runs/v8tw_140k_20261213/checkpoints/averaged_top5.ckpt}
+
+data:
+  extra_pools:
+    - {index: /home/hungdx/v8_runs/v8tw_r/index/rtc_pool.tsv, p_spoof: 0.2, p_bona: 0.2, augment: false}
+    - {index: /home/hungdx/v8_runs/v8tw_r/index/pa_pool.tsv, p_spoof: 0.1, p_bona: 0.1, augment: true}
+    - {index: /home/hungdx/v8_runs/v8tw_r/index/libritts_pool.tsv, p_spoof: 0.0, p_bona: 0.2, augment: true}
+
+model:
+  optimizer:
+    lr: 0.00001            # v8tw: 5e-5 (encoder 1e-5 via frontend_lr_scale 0.2)
+  scheduler:
+    num_warmup_steps: 250
+
+model_averaging:
+  top_k: 3
+
+callbacks:
+  validation_schedule:
+    fast_every: 1000
+    full_every: 2000
+  recovery_checkpoint:
+    every_n_train_steps: 1000
+
+trainer:
+  max_steps: 10000
+  val_check_interval: 2000   # micro-batches = fast_every (1000 optimizer steps) x accumulate 2
+
+logger:
+  wandb:
+    name: v8tw_r_10k
+    group: dec2026-v8tw-r

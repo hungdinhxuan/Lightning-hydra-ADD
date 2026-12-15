@@ -1,0 +1,35 @@
+# @package _global_
+# v7 (2026-12-06): full training from pretrained XLS-R, same schedule/optimiser as v6
+# (v6_hf_xlsr_tcm_bucket), with the changes validated in the Dec-5/6 trials:
+#   - data: v6.0.0 train minus Arena-contaminated sources (dsd asvspoof2021_la_eval, LibriSeVoc)
+#           + FoR-norm train/val + ADD2022 Track1 dev ("gap" splits, SHA-disjoint from Arena tests)
+#           + PartialSpoof train views (partial pool) + ultrashort/8 kHz-sim crops (short pool)
+#   - sampler: VeriSpoof-style balancing in the main pool: spoof keys = normalised generator,
+#              bona keys = corpus, share ~ N^0.3 (keys < 1000 utterances keep their natural share)
+#   - model: learned softmax mix of all 25 XLS-R hidden states (each layer-normalised)
+# Not included on purpose: codec-on-bona augmentation (runs A/B1 traded ASV5 C04/C07 for DF21, ITW
+# and new-TTS losses) and removing CoRS/CodecFake (run B2: no C04/C07 gain).
+#   V7_INDEX=/data/hungdx/v7/index/v7_train.tsv V6_PARTIAL_INDEX=... (see /data/hungdx/v7/run.sh)
+defaults:
+  - /experiment/dec2026/v6_hf_xlsr_tcm_bucket
+  - _self_
+
+tags: [dec2026, v7, hf_xlsr, layer-mix, generator-balanced, production]
+
+data:
+  _target_: src.data.replay_pilot.ReplayPilotDataModule
+  replay_index: ${oc.env:V7_INDEX}
+  partial_index: ${oc.env:V6_PARTIAL_INDEX}
+  quotas: {main: 0.80, short: 0.10, partial: 0.10}
+  balance_alpha: {main: 0.3}
+  balance_floor: 1000
+
+model:
+  args:
+    frontend:
+      layer_mix: true
+
+logger:
+  wandb:
+    name: v7_hf_xlsr_tcm_balanced
+    group: dec2026-v7

@@ -1,0 +1,43 @@
+# Training env for the Dec-2026 pipeline (HF XLS-R + Conformer-TCM, bucketed WebDataset).
+# Separate from the repo's main env (Python 3.9 / torch 2.8), which stays for fairseq
+# models and their eval. This env has no fairseq and does not use torchaudio audio IO.
+#
+#   uv venv -p 3.12 .venv-dec2026
+#   VIRTUAL_ENV=.venv-dec2026 uv pip sync envs/dec2026/requirements.txt
+# Re-lock after editing this file:
+#   uv pip compile -p 3.12 envs/dec2026/requirements.in -o envs/dec2026/requirements.txt
+
+torch==2.15.0          # PyPI wheel = CUDA 13.2 / cuDNN 9.26; runs on driver >= 580 (CUDA 13.0)
+# no torchaudio: last release 2.11.1 pins torch==2.11; augmentors import it lazily
+lightning
+pytorch-lightning      # src/utils/utils.py imports pytorch_lightning
+torchmetrics
+hydra-core
+hydra-colorlog
+omegaconf
+rootutils
+python-dotenv
+rich
+cloudml-hypertune      # src/train.py
+transformers
+safetensors
+peft                   # base modules import it
+webdataset==0.2.100     # bucket pipeline relies on 0.2.100 node/worker-split behaviour
+einops                 # conformer components
+threadpoolctl          # caps BLAS threads in DataLoader workers
+nvidia-ml-py           # torch.cuda.utilization() for GPU telemetry
+soundfile
+numpy
+scipy
+pandas
+pyarrow
+scikit-learn
+librosa
+pydub
+audiomentations
+psola
+matplotlib
+tensorboard
+wandb                  # logger=wandb (experiment dec2026/*)
+mlflow
+pytest

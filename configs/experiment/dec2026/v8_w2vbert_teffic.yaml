@@ -1,0 +1,35 @@
+# @package _global_
+# v8tw (user 2026-12-13): w2v-BERT 2.0 + MHASP trained with the Teffic-Audio augmentation (v8_augment, p=0.5, 1-2 ops)
+# on the v8 corpus, to test what v7w (v7 data + v7 augmentation) lacked vs Teffic. Base: v8_w2vbert_mhasp, with
+#   - neural codec = spoof (user 12-11): no label-preserving codec pool (p_codec 0), as v8cs / v8vs
+#   - v8vs data: vocoder-splice partial pool (V8_INDEX_DIR=/home/hungdx/v8_runs/index_vs), no short crops on partial corpora
+#   - Teffic augmentation weights unchanged (no v8vs DRC / 2x noise boost)
+#   - 140k steps as v7w (cosine, top-5 averaging, full val on v8_dev)
+#   - speed (user 12-13): encoder gradient checkpointing off, 120 s x accumulate 2 (same 240 s effective batch per GPU,
+#     loss norm halved since Lightning divides by accumulate). Benchmark: 848 vs 690 audio-s/s (+23%), 28.6 GB peak.
+defaults:
+  - /experiment/dec2026/v8_w2vbert_mhasp
+  - _self_
+
+tags: [dec2026, v8tw, w2vbert, mhasp, teffic-aug, codec-spoof, vocsplice, internal]
+
+data:
+  p_codec: 0
+  no_short_corpora: [partialspoof, partialedit, had, vocsplice]
+  max_batch_seconds: 120.0
+
+model:
+  loss_utterance_norm: 21.5
+  args:
+    frontend:
+      gradient_checkpointing: false
+
+trainer:
+  max_steps: 140000
+  accumulate_grad_batches: 2
+  val_check_interval: 10000   # micro-batches = fast_every (5000 optimizer steps) x accumulate
+
+logger:
+  wandb:
+    name: v8_w2vbert_teffic_140k
+    group: dec2026-v8tw

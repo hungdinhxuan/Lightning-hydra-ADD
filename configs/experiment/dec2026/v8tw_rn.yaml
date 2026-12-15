@@ -1,0 +1,27 @@
+# @package _global_
+# v8tw-rn (user 2026-12-15, plan/rtcfake_f1_99_plan.md): continual fine-tune of v8tw-r (averaged top-3) for RTCFake
+# post-challenge (single model). New pre-rendered pool rtcopen_pool (/home/hungdx/v8_runs/v8tw_rn):
+#   RTCFake offline train+dev (bona x4, spoof x1) + external zh/en bona/spoof, RTC-SDD rtc_aware_v1 chain with
+#   eval-matched echo (single 62.5 ms echo, gain 0.25-0.8) and DEMAND office/cafe/... noise, branch rtc 0.35 /
+#   noisy_rtc 0.65, both labels.
+# Draw mix per label: spoof 50% v8 / 35% rtcopen / 10% rtc (v8tw-r) / 5% PA;
+#                     bona  40% v8 / 35% rtcopen / 10% rtc / 5% PA / 10% LibriTTS.
+defaults:
+  - /experiment/dec2026/v8tw_r
+  - _self_
+
+tags: [dec2026, v8tw-rn, w2vbert, mhasp, teffic-aug, rtc-aug, rtcfake-open, echo62, demand, rehearsal, internal]
+
+init_weights: ${oc.env:V8TWRN_INIT,/home/hungdx/v8_runs/v8tw_r_10k_20261215/checkpoints/averaged_top3.ckpt}
+
+data:
+  extra_pools:
+    - {index: /home/hungdx/v8_runs/v8tw_rn/index/rtcopen_pool.tsv, p_spoof: 0.35, p_bona: 0.35, augment: false}
+    - {index: /home/hungdx/v8_runs/v8tw_r/index/rtc_pool.tsv, p_spoof: 0.10, p_bona: 0.10, augment: false}
+    - {index: /home/hungdx/v8_runs/v8tw_r/index/pa_pool.tsv, p_spoof: 0.05, p_bona: 0.05, augment: true}
+    - {index: /home/hungdx/v8_runs/v8tw_r/index/libritts_pool.tsv, p_spoof: 0.0, p_bona: 0.10, augment: true}
+
+logger:
+  wandb:
+    name: v8tw_rn_10k
+    group: dec2026-v8tw-rn

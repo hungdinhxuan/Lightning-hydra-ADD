@@ -1,0 +1,36 @@
+# @package _global_
+# Run B2 (2026-12-06): short trial. Run A0 recipe (gap pool, same init/lr schedule) but the replay
+# index drops CoRS and CodecFake-Xie (451,683 rows of real speech re-encoded through a codec and
+# labelled spoof), the suspected source of "codec artefact = spoof". No codec-bona pool.
+# Stops at 4k steps on the 20k LR schedule -> comparable with run A0 / B1 step-4000 checkpoints.
+# The replay index itself is chosen by V6_PILOT_INDEX (filtered file) in the launcher.
+defaults:
+  - /experiment/dec2026/v6_replay_pilot_partial
+  - _self_
+
+tags: [dec2026, v6.0.0, runB2, no-codec-resynth, short-trial]
+
+data:
+  extra_indices:
+    - ${oc.env:V6_RUNA_GAP_INDEX}
+  quotas: {legacy: 0.37, new: 0.31, short: 0.10, partial: 0.10, gap: 0.12}
+
+model:
+  optimizer:
+    lr: 0.000005
+  scheduler:
+    num_warmup_steps: 250
+    num_training_steps: 20000
+
+callbacks:
+  validation_schedule:
+    fast_every: 2000
+    full_every: 2000
+  model_checkpoint:
+    save_top_k: -1
+  recovery_checkpoint:
+    every_n_train_steps: 2000
+
+trainer:
+  max_steps: 4000
+  val_check_interval: 2000

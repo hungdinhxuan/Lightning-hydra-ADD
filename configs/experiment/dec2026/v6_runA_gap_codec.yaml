@@ -1,0 +1,37 @@
+# @package _global_
+# Run A (2026-12-05): from pilot full-1500, add the official train-side splits v6 lacked
+# (FoR-norm train+val, ADD2022 Track1 dev) and a codec pool where EnCodec/DAC round-trips are
+# applied to BOTH labels. Probe before the run: any neural-codec round-trip made v6 call bona
+# spoof (EnCodec <=6 kbps: bona recall 0-3 %), i.e. "codec artefact = spoof" learned from CoRS /
+# CodecFake resynthesis. Mimi is held out of the codec pool to test generalisation.
+# Checkpoint reported on Arena is pre-declared: the final step (no selection on test sets).
+defaults:
+  - /experiment/dec2026/v6_replay_pilot_partial
+  - _self_
+
+tags: [dec2026, v6.0.0, runA, gap-splits, codec-both-labels]
+
+data:
+  extra_indices:
+    - ${oc.env:V6_RUNA_GAP_INDEX}
+    - ${oc.env:V6_RUNA_CODEC_INDEX}
+  quotas: {legacy: 0.30, new: 0.25, short: 0.10, partial: 0.10, gap: 0.12, codec: 0.13}
+
+model:
+  optimizer:
+    lr: 0.000005
+  scheduler:
+    num_warmup_steps: 250
+
+callbacks:
+  validation_schedule:
+    fast_every: 2000
+    full_every: 2000
+  model_checkpoint:
+    save_top_k: -1
+  recovery_checkpoint:
+    every_n_train_steps: 2000
+
+trainer:
+  max_steps: 20000
+  val_check_interval: 2000

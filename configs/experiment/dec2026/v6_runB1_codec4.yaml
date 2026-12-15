@@ -1,0 +1,35 @@
+# @package _global_
+# Run B1 (2026-12-06): short codec trial. Run A0 recipe (gap pool, same init/lr) plus the run-A
+# codec pool at 4 % (run A used 13 %), stopped at 4k steps with the LR schedule of the 20k run so
+# it is directly comparable with run A0's step-4000 checkpoint. Mimi stays held out.
+defaults:
+  - /experiment/dec2026/v6_replay_pilot_partial
+  - _self_
+
+tags: [dec2026, v6.0.0, runB1, codec-4pct, short-trial]
+
+data:
+  extra_indices:
+    - ${oc.env:V6_RUNA_GAP_INDEX}
+    - ${oc.env:V6_RUNA_CODEC_INDEX}
+  quotas: {legacy: 0.35, new: 0.29, short: 0.10, partial: 0.10, gap: 0.12, codec: 0.04}
+
+model:
+  optimizer:
+    lr: 0.000005
+  scheduler:
+    num_warmup_steps: 250
+    num_training_steps: 20000   # same LR trajectory as run A0 over its first 4k steps
+
+callbacks:
+  validation_schedule:
+    fast_every: 2000
+    full_every: 2000
+  model_checkpoint:
+    save_top_k: -1
+  recovery_checkpoint:
+    every_n_train_steps: 2000
+
+trainer:
+  max_steps: 4000
+  val_check_interval: 2000
