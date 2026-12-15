@@ -3,7 +3,10 @@ import numpy as np
 import librosa
 import soundfile as sf
 import torch
-import torchaudio
+try:  # optional: torch>=2.12 envs have no torchaudio; only load_torchaudio() needs it
+    import torchaudio
+except ImportError:
+    torchaudio = None
 from typing import Union
 import shutil
 

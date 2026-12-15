@@ -12,7 +12,7 @@ import copy
 '''
 
 def randRange(x1, x2, integer):
-    y = np.random.uniform(low=x1, high=x2, size=(1,))
+    y = np.random.uniform(low=x1, high=x2)  # scalar: numpy>=2.5 rejects int()/float() on 1-element arrays
     if integer:
         y = int(y)
     return y

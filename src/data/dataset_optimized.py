@@ -12,7 +12,10 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import torch
-import torchaudio
+try:  # optional: torch>=2.12 envs have no torchaudio; only the legacy bytes decode/resample use it
+    import torchaudio
+except ImportError:
+    torchaudio = None
 import webdataset as wds
 from torch.utils.data import default_collate
 from webdataset import WebLoader

@@ -4,14 +4,14 @@ import scipy.signal as ss
 import librosa
 import random
 import numpy as np
-import torchaudio.functional as F
-try:
+try:  # torchaudio is optional (torch>=2.12 envs have none); only this augmentor needs it
+    import torchaudio.functional as F
     from torchaudio.io import AudioEffector
+    from torchaudio.sox_effects import apply_effects_tensor as sox_fx
 except ImportError:
     pass
 import logging
 import torch
-from torchaudio.sox_effects import apply_effects_tensor as sox_fx
 
 logger = logging.getLogger(__name__)
 
