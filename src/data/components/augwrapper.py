@@ -12,7 +12,7 @@ _CODEC_SEQ = itertools.count()
 
 from src.data.components.RawBoost import ISD_additive_noise, LnL_convolutive_noise, SSI_additive_noise, normWav
 from src.data.components.audio_augmentor import BackgroundNoiseAugmentor, PitchAugmentor, ReverbAugmentor, SpeedAugmentor, VolumeAugmentor, TelephoneEncodingAugmentor, GaussianAugmentor, CopyPasteAugmentor, BaseAugmentor, TimeMaskingAugmentor, FrequencyMaskingAugmentor, MaskingAugmentor, TimeSwapAugmentor, FrequencySwapAugmentor, SwappingAugmentor, LinearFilterAugmentor, BandpassAugmentor, TimeStretchAugmentor, HighPassFilterAugmentor, LowPassFilterAugmentor, AutoTuneAugmentor, EchoAugmentor, AmplitudeModulationAugmentor, GaussianAugmentorV1, BackgroundMusicAugmentorDeepen, BackgroundNoiseAugmentorDeepen, BackgroundMusicAugmentorDeepen, FrequencyOperationAugmentorDeepen, ResampleAugmentor, BackgroundNoiseAugmentorAudiomentations, EchoAugmentorDeepen
-from src.data.components.audio_augmentor.utils import pydub_to_librosa, librosa_to_pydub
+from src.data.components.audio_augmentor.utils import pydub_to_librosa, librosa_to_pydub, recursive_list_files
 from src.data.components import telephony_codec as telephony
 
 import soundfile as sf
@@ -24,7 +24,8 @@ SUPPORTED_AUGMENTATION = [
     'freq_swap', 'swapping', 'frequency_masking', 'linear_filter', 'mp32flac', 'ogg2flac', 'nonspeechtrim',
     'bandpass_0_4000', 'griffinlim_downsample', 'lowpass_hifigan_asvspoof5', 'lowpass_hifigan', 'librosa_downsample', 'none',
     'autotune_v1', 'amplitude_modulation_v1', 'echo_v1', 'gaussian_v1', 'autotune_deepen', 'background_music_deepen', 'background_noise_deepen', 'background_music_deepen', 'freq_operation_deepen', 'lowpass_filter_v1', 'resample_v1', 'background_noise_audiomentations',
-    'background_noise_0_25', 'reverb_drywet', 'telephony_codec', 'adv_filter', 'adv_filter_telephony', 'asv5_codec', 'adv_filter_asv5_codec']
+    'background_noise_0_25', 'reverb_drywet', 'telephony_codec', 'adv_filter', 'adv_filter_telephony', 'asv5_codec', 'adv_filter_asv5_codec',
+    'background_noise_0_25_shard', 'reverb_drywet_shard']
 
 
 def audio_transform(filepath: str, aug_type: BaseAugmentor, config: dict, online: bool = False, lrs=False):
@@ -707,6 +708,79 @@ def reverb_drywet(x, args, sr=16000, audio_path=None):
         filepath=audio_path, aug_type=ReverbAugmentor, config=config, online=False)
     waveform, _ = librosa.load(aug_audio_path, sr=sr, mono=True)
     return waveform
+
+
+# ---- in-memory channel augmentation for shard pipelines ---------------------------------
+# `background_noise_0_25` and `reverb_drywet` reload the utterance from its file path, and on
+# every call re-walk the noise / RIR directory and decode a whole noise file (MUSAN music runs
+# for minutes). Shard pipelines have no source file and need hundreds of samples/s, so these
+# variants take the decoded waveform, list each corpus once per worker process and read only
+# the excerpt they mix in. The distributions are the same: integer SNR uniform in [0, 25] dB
+# from a random offset into the (tiled) noise file, and a 20-100 % wet share with the RIR
+# aligned on its direct path, rescaled to the input peak.
+_CORPUS_FILES: dict = {}
+_SOUND_INFO: dict = {}
+
+
+def _corpus_files(path):
+    files = _CORPUS_FILES.get(path)
+    if files is None:
+        files = recursive_list_files(path)
+        if not files:
+            raise FileNotFoundError(f"no audio files found under {path}")
+        _CORPUS_FILES[path] = files
+    return files
+
+
+def _read_mono(path, sr, start=0, frames=-1, first_channel=False):
+    data, file_sr = sf.read(path, start=start, frames=frames, dtype="float32", always_2d=True)
+    # ambisonic / multi-mic RIRs: only channel 0 is a pressure response (see ReverbAugmentor)
+    data = data[:, 0] if first_channel else data.mean(axis=1)
+    if file_sr != sr:
+        data = librosa.resample(data, orig_sr=file_sr, target_sr=sr, res_type="soxr_hq")
+    return data
+
+
+def _noise_excerpt(path, n, sr):
+    info = _SOUND_INFO.get(path)
+    if info is None:
+        info = _SOUND_INFO[path] = sf.info(path)
+    if info.samplerate == sr and info.frames >= n:
+        start = random.randint(0, info.frames - n)
+        return _read_mono(path, sr, start=start, frames=n)
+    noise = _read_mono(path, sr)
+    if len(noise) == 0:
+        return noise
+    if len(noise) < n:  # short files are tiled, as BackgroundNoiseAugmentor does with random_offset
+        noise = np.tile(noise, -(-n // len(noise)))
+    start = random.randint(0, len(noise) - n)
+    return noise[start:start + n]
+
+
+def background_noise_0_25_shard(x, args, sr=16000, audio_path=None):
+    """`background_noise_0_25` on the decoded waveform (noise corpus: args.noise_path)."""
+    x = np.asarray(x, dtype=np.float32)
+    noise = _noise_excerpt(random.choice(_corpus_files(args.noise_path)), len(x), sr)
+    snr_db = random.randint(0, 25)
+    signal_rms = np.sqrt(np.mean(np.square(x)))
+    noise_rms = np.sqrt(np.mean(np.square(noise))) if len(noise) else 0.0
+    if not (signal_rms > 0 and noise_rms > 0 and np.isfinite(signal_rms) and np.isfinite(noise_rms)):
+        return x  # digital silence on either side: gain undefined, leave the audio untouched
+    mixed = x + noise * (signal_rms / noise_rms / 10 ** (snr_db / 20))
+    return np.clip(mixed, -1.0, 1.0)  # pydub's overlay saturates at full scale too
+
+
+def reverb_drywet_shard(x, args, sr=16000, audio_path=None):
+    """`reverb_drywet` on the decoded waveform (RIR corpus: args.rir_path)."""
+    x = np.asarray(x, dtype=np.float32)
+    rir = _read_mono(random.choice(_corpus_files(args.rir_path)), sr, first_channel=True)
+    if len(rir) == 0 or not np.any(rir):
+        return x
+    y = ReverbAugmentor.mix_dry_wet(x, rir, random.uniform(0.2, 1.0))
+    peak = np.max(np.abs(y))
+    if peak > 0:
+        y = y * (np.max(np.abs(x)) / peak)
+    return y.astype(np.float32)
 
 
 def speed_01(x, args, sr=16000, audio_path=None):

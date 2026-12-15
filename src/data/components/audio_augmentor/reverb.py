@@ -36,7 +36,8 @@ class ReverbAugmentor(BaseAugmentor):
                 f"got min_wet={self.min_wet}, max_wet={self.max_wet}"
             )
 
-    def mix_dry_wet(self, dry: np.ndarray, rir: np.ndarray, wet_share: float) -> np.ndarray:
+    @staticmethod
+    def mix_dry_wet(dry: np.ndarray, rir: np.ndarray, wet_share: float) -> np.ndarray:
         """Blend the dry signal with its reverberated copy.
 
         The wet copy is aligned to the dry signal on the RIR's direct-path peak

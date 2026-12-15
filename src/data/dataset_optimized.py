@@ -27,6 +27,9 @@ from src.data.wds_keys import make_wds_key
 for _aug in SUPPORTED_AUGMENTATION:
     exec(f"from src.data.components.augwrapper import {_aug}")
 
+# Online augmentations that shell out to ffmpeg; a failure there falls back to the clean sample.
+_SUBPROCESS_AUGMENTS = {"telephony_codec", "asv5_codec", "adv_filter_asv5_codec"}
+
 
 LABEL_TO_INT = {"bonafide": 1, "spoof": 0}
 VALID_SUBSETS = {"train", "dev", "eval", "test"}
@@ -190,13 +193,32 @@ def _make_augment_map(
             relpath = key_to_relpath.get(key)
             if relpath is not None:
                 audio_path = os.path.join(data_dir, relpath)
+        if audio_path is None:
+            # Shard pipelines have no source file. `none` would reload it from disk, so keep the
+            # decoded wav; RawBoost / codec / adv_filter only take the utterance name from the path;
+            # file-based augmentors (noise, reverb) still need a real path and fail loudly.
+            if method_name == "none":
+                sample["aug"] = method_name
+                return sample
+            audio_path = f"{os.path.basename(str(sample.get('__key__', 'sample')))}.wav"
 
-        x_aug = _globals[method_name](x_np, args, sr, audio_path=audio_path)
+        try:
+            x_aug = _globals[method_name](x_np, args, sr, audio_path=audio_path)
+        except RuntimeError as err:
+            # The static ffmpeg build can segfault deterministically on rare input/codec pairs (retries
+            # in telephony_codec._run do not help); on 2026-12-06 one such crash in a DataLoader worker
+            # killed rank 1 of the v7 run at step ~10.4k. Keep the clean audio for that one sample.
+            if method_name not in _SUBPROCESS_AUGMENTS:
+                raise
+            print(f"[augment] {method_name} failed on {sample.get('__key__')}: {str(err)[:200]}", flush=True)
+            sample["aug"] = f"{method_name}_failed"
+            return sample
 
         if isinstance(x_aug, torch.Tensor):
             sample["wav"] = x_aug.to(torch.float32)
         else:
             sample["wav"] = torch.as_tensor(x_aug, dtype=torch.float32).clone()
+        sample["aug"] = method_name  # telemetry: augmentation distribution
 
         return sample
 
