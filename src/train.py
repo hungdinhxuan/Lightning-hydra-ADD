@@ -39,6 +39,12 @@ from src.utils import (
 )
 
 log = RankedLogger(__name__, rank_zero_only=True)
+import faulthandler
+import signal
+
+# `kill -USR1 <pid>` prints every thread's Python stack to stderr (per rank): the way to see
+# where a stuck DDP rank waits, since ptrace-based tools (py-spy) are blocked on the lab hosts.
+faulthandler.register(signal.SIGUSR1, all_threads=True)
 import warnings
 warnings.filterwarnings('ignore')
 orig_torch_load = torch.load
@@ -176,6 +182,13 @@ def train(cfg: DictConfig) -> Tuple[Dict[str, Any], Dict[str, Any]]:
 
     log.info(f"Instantiating model <{cfg.model._target_}>")
     model: LightningModule = hydra.utils.instantiate(cfg.model)
+    if init_weights := cfg.get("init_weights"):
+        if cfg.get("ckpt_path"):
+            raise ValueError("init_weights and ckpt_path are mutually exclusive")
+        source = torch.load(init_weights, map_location="cpu", mmap=True)
+        model.load_state_dict(source["state_dict"], strict=True)
+        del source
+        log.info(f"Initialized model weights from {init_weights}")
 
     log.info("Instantiating callbacks...")
     callbacks: List[Callback] = instantiate_callbacks(cfg.get("callbacks"))
@@ -193,6 +206,12 @@ def train(cfg: DictConfig) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     log.info(f"Instantiating trainer <{cfg.trainer._target_}>")
     trainer: Trainer = hydra.utils.instantiate(
         cfg.trainer, callbacks=callbacks, logger=logger)
+
+    if cfg.get("train") and trainer.is_global_zero:
+        from src.utils.run_manifest import write_run_manifest
+
+        path = write_run_manifest(cfg, cfg.paths.output_dir, os.environ.get("PROJECT_ROOT", os.getcwd()))
+        log.info(f"Run manifest: {path}")
 
     object_dict = {
         "cfg": cfg,
@@ -217,19 +236,38 @@ def train(cfg: DictConfig) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     # Model averaging
     if cfg.get("model_averaging"):
         log.info("Performing model averaging...")
-        ckpt_path = trainer.checkpoint_callback.best_model_path
+        ckpt_cb = trainer.checkpoint_callback
+        ckpt_path = ckpt_cb.best_model_path
+        avg_cfg = cfg.model_averaging
+        top_k = int(avg_cfg.get("top_k", 5)) if isinstance(avg_cfg, DictConfig) else 5
 
         if ckpt_path == "":
             checkpoint_dir = cfg.get("ckpt_path")
         else:
             checkpoint_dir = os.path.dirname(ckpt_path)
-        averaged_ckpt_path = average_checkpoints(
-            checkpoint_dir=checkpoint_dir,
-            model=model,
-            # top_k=cfg.model_averaging.top_k
-        )
+        # Average the k best checkpoints by the monitored metric (not the last k by file name);
+        # fall back to the old file-name glob when the callback tracked no scores.
+        best = sorted(ckpt_cb.best_k_models.items(), key=lambda kv: float(kv[1]),
+                      reverse=ckpt_cb.mode == "max")
+        checkpoint_files = [path for path, _ in best[:top_k]] or None
+        averaged_ckpt_path = None
+        if trainer.is_global_zero:
+            averaged_ckpt_path = average_checkpoints(
+                checkpoint_dir=checkpoint_dir,
+                model=model,
+                top_k=top_k,
+                checkpoint_files=checkpoint_files,
+            )
+        averaged_ckpt_path = trainer.strategy.broadcast(averaged_ckpt_path)
         if averaged_ckpt_path:
             log.info(f"Created averaged checkpoint: {averaged_ckpt_path}")
+            if hasattr(model, "val_kind") and hasattr(datamodule, "val_mode"):
+                # Score the averaged weights on the full dev set (logged as val_avg/*): nothing
+                # else validates them, and an average can lose to the best single checkpoint.
+                datamodule.val_mode, model.val_kind = "full", "avg"
+                trainer.validate(model=model, datamodule=datamodule, ckpt_path=averaged_ckpt_path, verbose=False)
+                log.info(f"Averaged checkpoint, full dev: val_avg/macro_eer="
+                         f"{float(trainer.callback_metrics.get('val_avg/macro_eer', float('nan'))):.4f}")
             # Optionally test with averaged model
             if cfg.get("test"):
                 log.info("Testing with averaged model...")

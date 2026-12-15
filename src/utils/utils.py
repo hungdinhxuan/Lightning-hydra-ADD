@@ -1,6 +1,6 @@
 import warnings
 from importlib.util import find_spec
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import torch
 from omegaconf import DictConfig
 from src.utils import pylogger, rich_utils
@@ -162,13 +162,16 @@ def get_metric_value(metric_dict: Dict[str, Any], metric_name: Optional[str]) ->
 
     return metric_value
 
-def average_checkpoints(checkpoint_dir: str, model: LightningModule, top_k: int = 5) -> str:
-    """Average the last top_k checkpoints.
+def average_checkpoints(checkpoint_dir: str, model: LightningModule, top_k: int = 5,
+                        checkpoint_files: Optional[List[str]] = None) -> str:
+    """Average checkpoints: ``checkpoint_files`` when given (e.g. the k best by validation
+    metric), else the last ``top_k`` ``epoch_*.ckpt`` files by name.
 
     Args:
         checkpoint_dir: Directory containing checkpoints
         model: Lightning model
         top_k: Number of checkpoints to average
+        checkpoint_files: Explicit checkpoints to average
 
     Returns:
         Path to the averaged checkpoint
@@ -181,20 +184,18 @@ def average_checkpoints(checkpoint_dir: str, model: LightningModule, top_k: int 
             f"Averaged checkpoint already exists: {averaged_ckpt_path}")
         return averaged_ckpt_path
 
-    checkpoint_pattern = os.path.join(checkpoint_dir, "epoch_*.ckpt")
-    checkpoint_files = sorted(glob.glob(checkpoint_pattern))
+    if checkpoint_files is None:
+        checkpoint_pattern = os.path.join(checkpoint_dir, "epoch_*.ckpt")
+        checkpoint_files = sorted(glob.glob(checkpoint_pattern))[-top_k:]  # the last top_k by name
 
     if len(checkpoint_files) == 0:
         log.warning(f"No checkpoints found in {checkpoint_dir}")
         return None
-
-    # Take the last top_k checkpoints
-    checkpoint_files = checkpoint_files[-top_k:]
     log.info(
         f"Averaging {len(checkpoint_files)} checkpoints: {checkpoint_files}")
 
-    # Determine device
-    device = next(model.parameters()).device
+    # CPU: averaging a 300M-parameter model k times must not take GPU memory from the run
+    device = torch.device("cpu")
 
     # Load first checkpoint completely to get metadata
     first_checkpoint = torch.load(checkpoint_files[0], map_location=device, weights_only=False)
@@ -205,12 +206,14 @@ def average_checkpoints(checkpoint_dir: str, model: LightningModule, top_k: int 
     for ckpt_path in tqdm(checkpoint_files[1:], desc="Averaging checkpoints", leave=True):
         state_dict = torch.load(ckpt_path, map_location=device, weights_only=False)['state_dict']
         for key in averaged_state:
-            averaged_state[key] += state_dict[key]
+            if averaged_state[key].is_floating_point():
+                averaged_state[key] += state_dict[key]
 
     # Average the sum with progress bar
     log.info("Computing final averages")
     for key in tqdm(averaged_state.keys(), desc="Computing averages", leave=True):
-        averaged_state[key] = averaged_state[key] / len(checkpoint_files)
+        if averaged_state[key].is_floating_point():  # integer buffers (counters) keep the first value
+            averaged_state[key] = averaged_state[key] / len(checkpoint_files)
 
     # Create checkpoint with all necessary metadata using dictionary unpacking
     checkpoint = {
