@@ -1,0 +1,64 @@
+# Step-based schedule for the Dec-2026 stack (see src/callbacks/dec2026.py).
+# Fast validation (fixed dev subset) every `fast_every` steps is for monitoring only;
+# full validation (whole dev set) every `full_every` steps and at max_steps selects
+# checkpoints (val/macro_eer) and drives early stopping. Recovery checkpoints (full
+# training state) every 5000 steps; resume with `ckpt_path=<output_dir>/checkpoints/last.ckpt`.
+defaults:
+  - model_summary
+  - rich_progress_bar
+  - learning_rate_logger
+  - _self_
+
+validation_schedule:
+  _target_: src.callbacks.dec2026.ValidationSchedule
+  fast_every: 5000
+  full_every: 20000
+
+model_checkpoint:   # first ModelCheckpoint = trainer.checkpoint_callback (best_model_path, averaging)
+  _target_: src.callbacks.dec2026.FullValidationCheckpoint
+  dirpath: ${paths.output_dir}/checkpoints
+  filename: "best_step_{step:06d}"
+  monitor: "val/macro_eer"
+  mode: "min"
+  save_top_k: 5
+  save_last: false
+  save_weights_only: true
+  auto_insert_metric_name: false
+  save_on_train_epoch_end: false
+
+recovery_checkpoint:
+  _target_: src.callbacks.dec2026.RecoveryCheckpoint   # saved after that step's validation
+  dirpath: ${paths.output_dir}/checkpoints
+  filename: "recovery_step_{step:06d}"
+  every_n_train_steps: 5000
+  monitor: "step"     # keep the 2 most recent
+  mode: "max"
+  save_top_k: 2
+  save_last: link     # last.ckpt = symlink to the newest recovery state (no second 3.8 GB copy)
+  save_weights_only: false
+  auto_insert_metric_name: false
+  save_on_train_epoch_end: false
+
+early_stopping:
+  _target_: src.callbacks.dec2026.FullValidationEarlyStopping
+  monitor: "val/macro_eer"
+  mode: "min"
+  patience: 3          # full validations without improvement
+  min_delta: 0.0
+  min_steps: 40000     # never stop on patience before this budget
+  check_finite: true
+  strict: true
+  check_on_train_epoch_end: false
+
+telemetry:
+  _target_: src.callbacks.dec2026.TrainingTelemetry
+  sample_rate: ${data.sample_rate}
+  mix_every: 1000
+  compile_warmup_steps: 1000
+  log_recompiles: true
+
+model_summary:
+  max_depth: 2
+
+learning_rate_logger:
+  logging_interval: step
