@@ -49,10 +49,47 @@ SR = 16000
 _CODECS = {**telephony.ASV5_CODECS,
            "vorbis_16k": dict(sr=16000, ext="ogg", args=["-c:a", "libvorbis"], bitrates=[32000, 48000, 64000, 96000])}
 # application order when two ops are drawn: sources and room first, then the channel
-ORDER = ["rawboost", "adv_filter", "pitch", "rir", "noise", "music", "babble", "drc", "time_mask", "filter", "codec",
-         "packet_loss"]
+ORDER = ["rawboost", "adv_filter", "pitch", "stretch", "echo", "rir", "noise", "envnoise", "music", "babble", "cnoise",
+         "drc", "time_mask", "filter", "codec", "packet_loss"]
 # off unless aug_weights enables them (keeps older recipes reproducible)
-DEFAULT_OFF = ("drc",)
+DEFAULT_OFF = ("drc", "stretch", "echo", "envnoise", "cnoise")
+# v9 domain-balanced draw (args.v9_domains): pick distinct domains uniformly, then one op inside each by weight
+DOMAINS = {
+    "env": ("noise", "envnoise"),
+    "music": ("music",),
+    "babble": ("babble",),
+    "room": ("echo", "rir"),
+    "manip": ("pitch", "stretch"),
+    "channel": ("filter", "codec", "packet_loss"),
+    "synth": ("cnoise",),
+    "dynamics": ("drc",),
+    "artifact": ("rawboost", "adv_filter", "time_mask"),
+}
+
+
+def _colored_noise(n: int, rng: random.Random) -> np.ndarray:
+    """white / pink / brown noise (1/f^beta spectrum, beta 0 / 1 / 2)."""
+    beta = rng.choice((0.0, 1.0, 2.0))
+    nrng = np.random.default_rng(rng.getrandbits(32))
+    spec = np.fft.rfft(nrng.standard_normal(n))
+    f = np.fft.rfftfreq(n)
+    f[0] = f[1] if n > 1 else 1.0
+    spec /= f ** (beta / 2)
+    y = np.fft.irfft(spec, n)
+    return (y / (np.std(y) + 1e-12)).astype(np.float32)
+
+
+def _echo(x: np.ndarray, rng: random.Random) -> np.ndarray:
+    """discrete echo, 1-3 taps at 20-250 ms with gain 0.2-0.6 decaying per tap (RTCFake echo: 62.5 ms, 0.5)."""
+    y = x.astype(np.float32).copy()
+    d0, g0 = int(SR * rng.uniform(0.02, 0.25)), rng.uniform(0.2, 0.6)
+    for t in range(rng.randint(1, 3)):
+        d, g = d0 * (t + 1), g0 * (0.5 ** t)
+        if d >= len(x):
+            break
+        y[d:] += g * x[:-d]
+    peak = float(np.abs(y).max())
+    return y / peak * float(np.abs(x).max()) if peak > 1.0 else y
 
 
 def _mix(x: np.ndarray, n: np.ndarray, snr_db: float) -> np.ndarray:
@@ -93,6 +130,27 @@ class V8Augment:
         self.noise_dir, self.music_dir = os.path.join(root, "noise"), os.path.join(root, "music")
         self.speech_dir = getattr(args, "speech_path", None) or os.path.join(root, "speech")
         self.speech_bank_path, self._bank = getattr(args, "speech_bank", None), None
+        # v9 options (absent -> v8 behaviour)
+        self.domain_balanced = bool(getattr(args, "v9_domains", False))
+        self.pitch_st = float(getattr(args, "pitch_semitones", 1.0))
+        self.noise_snr = tuple(getattr(args, "noise_snr", (5.0, 30.0)))
+        self.noise_snr_mode = getattr(args, "noise_snr_mode", None)  # triangular mode, None = uniform
+        self.env_list = getattr(args, "env_noise_list", None)
+        self._env = None
+        if self.domain_balanced:
+            self.domains = {d: [o for o in ops if o in self.ops] for d, ops in DOMAINS.items()}
+            self.domains = {d: ops for d, ops in self.domains.items() if ops}
+
+    def _snr(self, rng: random.Random) -> float:
+        lo, hi = self.noise_snr
+        return rng.triangular(lo, hi, self.noise_snr_mode) if self.noise_snr_mode is not None else rng.uniform(lo, hi)
+
+    def _envnoise(self, n: int) -> np.ndarray:
+        if self._env is None:
+            assert self.env_list, "envnoise needs augmentation_args.env_noise_list"
+            with open(self.env_list) as f:
+                self._env = [ln.strip() for ln in f if ln.strip()]
+        return _noise_excerpt(random.choice(self._env), n, SR).astype(np.float32)
 
     def _bg(self, d: str, n: int) -> np.ndarray:
         return _noise_excerpt(random.choice(_corpus_files(d)), n, SR).astype(np.float32)
@@ -115,11 +173,20 @@ class V8Augment:
         if k == "adv_filter":
             return adv_filter(x, self.args, SR)
         if k == "pitch":
-            return librosa.effects.pitch_shift(x, sr=SR, n_steps=rng.uniform(-1.0, 1.0), res_type="soxr_hq")
+            st = self.pitch_st
+            return librosa.effects.pitch_shift(x, sr=SR, n_steps=rng.uniform(-st, st), res_type="soxr_hq")
+        if k == "stretch":  # natural speaking-rate change only
+            return librosa.effects.time_stretch(x, rate=rng.uniform(0.9, 1.12))[:n]  # never longer than the crop
+        if k == "echo":
+            return _echo(x, rng)
         if k == "rir":
             return reverb_drywet_shard(x, self.args, SR)
         if k == "noise":
-            return _mix(x, self._bg(self.noise_dir, n), rng.uniform(5, 30))
+            return _mix(x, self._bg(self.noise_dir, n), self._snr(rng))
+        if k == "envnoise":
+            return _mix(x, self._envnoise(n), self._snr(rng))
+        if k == "cnoise":
+            return _mix(x, _colored_noise(n, rng), rng.uniform(15, 40))
         if k == "music":
             return _mix(x, self._bg(self.music_dir, n), rng.uniform(10, 30))
         if k == "babble":
@@ -169,6 +236,10 @@ class V8Augment:
             return x, "none"
         k = rng.randint(1, self.max_ops)
         chosen: List[str] = []
+        if self.domain_balanced:
+            for d in rng.sample(sorted(self.domains), min(k, len(self.domains))):
+                ops = self.domains[d]
+                chosen.append(rng.choices(ops, weights=[self.w[self.ops.index(o)] for o in ops], k=1)[0])
         while len(chosen) < k:
             o = rng.choices(self.ops, weights=self.w, k=1)[0]
             if o not in chosen:
