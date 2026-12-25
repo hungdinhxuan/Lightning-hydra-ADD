@@ -9,6 +9,7 @@ is numpy and per-utterance; ``KaldiFbank`` re-implements it in torch on the padd
 computed on GPU, honour the padding mask, and export with the rest of the graph.
 """
 
+import copy
 import math
 from typing import Optional, Tuple
 
@@ -121,14 +122,19 @@ class Model(nn.Module):
         self.layer_mix = frontend.pop("layer_mix", True)
         attn = frontend.pop("attn_implementation", "sdpa")
         grad_ckpt = frontend.pop("gradient_checkpointing", False)
+        keep = frontend.pop("num_layers", None)  # keep only the first N conformer blocks (depth-cut student)
         if frontend:
             raise ValueError(f"unknown frontend args {sorted(frontend)}")
         if config is not None:
+            config = copy.deepcopy(config)  # num_layers below must not leak into a config shared with a teacher
             for k, v in _FINETUNE_OVERRIDES.items():
                 setattr(config, k, v)
             self.encoder = Wav2Vec2BertModel._from_config(config, attn_implementation=attn)
         else:
             self.encoder = Wav2Vec2BertModel.from_pretrained(pretrained, attn_implementation=attn, **_FINETUNE_OVERRIDES)
+        if keep is not None:
+            self.encoder.encoder.layers = self.encoder.encoder.layers[:keep]
+            self.encoder.config.num_hidden_layers = keep
         # from_pretrained returns the encoder in eval mode and Lightning >= 2.2 keeps submodule modes, so
         # without this the encoder trains with dropout off and HF gradient checkpointing (needs .training) off
         self.encoder.train()
@@ -144,7 +150,11 @@ class Model(nn.Module):
         self.proj = nn.Sequential(nn.Linear(2 * dim, 1536), nn.GELU(), nn.Dropout(drop), nn.Linear(1536, 1024))
         self.cls = nn.Sequential(nn.GELU(), nn.Dropout(drop), nn.Linear(1024, 512), nn.GELU(), nn.Linear(512, 2))
 
-    def embed(self, wav: torch.Tensor, lengths: Optional[torch.Tensor] = None) -> torch.Tensor:
+    def frames(self, wav: torch.Tensor, lengths: Optional[torch.Tensor] = None, states: bool = False):
+        """Layer-mixed encoder frames [B, F, D] (what the pooling sees) and their validity mask [B, F].
+
+        ``states`` adds the normalised hidden states [L+1, B, F, D] that are mixed.
+        """
         if wav.ndim == 3:
             wav = wav.squeeze(-1)
         with torch.autocast(device_type=wav.device.type, enabled=False):
@@ -160,7 +170,10 @@ class Model(nn.Module):
             x = torch.einsum("l,lbtd->btd", w, hs)
         else:
             x = out.last_hidden_state
-        return self.proj(self.pool(x, mask))
+        return (x, mask, hs) if states else (x, mask)
+
+    def embed(self, wav: torch.Tensor, lengths: Optional[torch.Tensor] = None) -> torch.Tensor:
+        return self.proj(self.pool(*self.frames(wav, lengths)))
 
     def forward(self, wav: torch.Tensor, lengths: Optional[torch.Tensor] = None, last_emb: bool = False) -> torch.Tensor:
         emb = self.embed(wav, lengths)

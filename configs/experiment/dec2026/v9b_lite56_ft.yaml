@@ -1,0 +1,21 @@
+# @package _global_
+# v9b-lite 56M, stage 2 (12-24): the shrunk stage-1 model distilled for another 60k steps, top-3 average.
+defaults:
+  - /experiment/dec2026/v9b_lite12
+  - _self_
+
+tags: [dec2026, v9b-lite, w2vbert, mhasp, distill, prune56m]
+
+model:
+  student_ckpt: ${oc.env:STUDENT_CKPT}   # TEACHER_CKPT = lite12
+  layer_weight: 1.0
+  frontend_lr_scale: 1.0
+
+trainer:
+  accumulate_grad_batches: 2
+  val_check_interval: 4000
+  max_steps: 60000         # multiple of full_every, so the last step is validated
+
+logger:
+  wandb:
+    name: v9b_lite56_ft_60k

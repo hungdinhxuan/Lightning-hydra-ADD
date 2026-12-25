@@ -1,0 +1,64 @@
+# @package _global_
+# v9b-lite pilot (12-23): first 12 of v9b's 24 w2v-BERT blocks, distilled from v9b (logit KD + layer-mixed frames), v9 data
+# mix and augmentation. Speed ~ Dec (v7) at BF16 + gather rel-pos. Target: bench34 subset All <= 3.59 (v9b 3.42 + 5%).
+# Runs on aisrc8 from capped blob copies of index_v9 and the v9 pools (family / corpus draw weights preserved).
+defaults:
+  - /experiment/dec2026/v9_w2vbert_realaug
+  - override /model: w2vbert_mhasp
+  - _self_
+
+tags: [dec2026, v9b-lite, w2vbert, mhasp, distill, depth12]
+
+init_weights: null        # the module initialises student and teacher from teacher_ckpt
+
+data:
+  max_batch_seconds: 240.0
+  augmentation_args:
+    env_noise_list: ${oc.env:V8_INDEX_DIR}/env_noise_train.txt
+  extra_pools:            # v9 pools and probabilities, capped copies
+    - {index: "${oc.env:V8_INDEX_DIR}/noisyrtc_pool_rtcfake.tsv", p_spoof: 0.05, p_bona: 0.05, augment: false}
+    - {index: "${oc.env:V8_INDEX_DIR}/realnoise_pool.tsv", p_spoof: 0.05, p_bona: 0.05, augment: false}
+    - {index: "${oc.env:V8_INDEX_DIR}/noisy20_pool.tsv", p_spoof: 0.02, p_bona: 0.02, augment: false}
+    - {index: "${oc.env:V8_INDEX_DIR}/rtcopen_pool_rtcfake.tsv", p_spoof: 0.02, p_bona: 0.03, augment: false}
+    - {index: "${oc.env:V8_INDEX_DIR}/realclean_pool.tsv", p_spoof: 0.02, p_bona: 0.03, augment: false}
+    - {index: "${oc.env:V8_INDEX_DIR}/echortc_pool_rtcfake.tsv", p_spoof: 0.03, p_bona: 0.03, augment: false}
+    - {index: "${oc.env:V8_INDEX_DIR}/realecho_pool.tsv", p_spoof: 0.02, p_bona: 0.02, augment: false}
+    - {index: "${oc.env:V8_INDEX_DIR}/hard_echortc_pool.tsv", p_spoof: 0.04, p_bona: 0.02, augment: false}
+    - {index: "${oc.env:V8_INDEX_DIR}/genrtc_pool.tsv", p_spoof: 0.08, p_bona: 0.08, augment: false}
+    - {index: "${oc.env:V8_INDEX_DIR}/mapirtc_pool.tsv", p_spoof: 0.04, p_bona: 0.04, augment: false}
+    - {index: "${oc.env:V8_INDEX_DIR}/autotune_pool.tsv", p_spoof: 0.02, p_bona: 0.02, augment: false}
+    - {index: "${oc.env:V8_INDEX_DIR}/echortc_pool_ext.tsv", p_spoof: 0.02, p_bona: 0.02, augment: false}
+
+model:
+  _target_: src.models.w2vbert_mhasp_kd_module.W2VBertMHASPKDLitModule
+  teacher_ckpt: ${oc.env:TEACHER_CKPT}
+  loss_utterance_norm: 43
+  ce_weight: 0.5
+  kd_weight: 1.0
+  kd_temperature: 4.0
+  feat_weight: 1.0
+  optimizer:
+    lr: 0.0001            # encoder x0.2 = 2e-5
+  args:
+    frontend:
+      num_layers: 12
+
+callbacks:
+  validation_schedule:
+    fast_every: 2000
+    full_every: 4000
+  model_checkpoint:
+    save_top_k: 3
+  recovery_checkpoint:
+    every_n_train_steps: 4000
+    save_top_k: 1
+
+trainer:
+  accumulate_grad_batches: 2
+  max_steps: 20000
+  val_check_interval: 4000   # micro-batches: every 2000 steps
+
+logger:
+  wandb:
+    name: v9b_lite12_kd_20k
+    group: dec2026-v9

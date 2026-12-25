@@ -1,0 +1,35 @@
+# @package _global_
+# v9b-lite 56M, stage 1 (12-24): lite12 (296M) pruned to 56M parameters (-90.5% vs v9b), distilled from lite12 itself so
+# that every block has its own target. Units go by first-order importance on a fixed schedule; the last checkpoint is
+# shrunk (scripts/shrink_w2vbert.py) and trained on in stage 2 (v9b_lite56_ft).
+defaults:
+  - /experiment/dec2026/v9b_lite12
+  - _self_
+
+tags: [dec2026, v9b-lite, w2vbert, mhasp, distill, prune56m]
+
+model:
+  _target_: src.models.w2vbert_mhasp_kd_module.W2VBertMHASPPruneLitModule   # TEACHER_CKPT = lite12
+  target_params: 56.0e6
+  prune_steps: 14000
+  prune_every: 50
+  prune_floor: {ffn1: 256, ffn2: 256, heads: 2, conv: 128}   # units every block keeps
+  layer_weight: 1.0
+  frontend_lr_scale: 1.0   # encoder at 1e-4: the kept units have to take over the work of the removed ones
+  scheduler:
+    num_training_steps: 60000   # the LR stays high: stage 1 stops while the student is still adapting
+
+model_averaging: null
+
+callbacks:
+  recovery_checkpoint:
+    every_n_train_steps: 4000   # must divide max_steps: stage 2 starts from the last step
+
+trainer:
+  accumulate_grad_batches: 2
+  val_check_interval: 4000
+  max_steps: 16000
+
+logger:
+  wandb:
+    name: v9b_lite56_prune_16k
